@@ -1,0 +1,39 @@
+# STARVEX step 7: STARVEX IAM (iam.starvex.co.za, iam.clearsightedge.co.za).
+# Its sandbox is iam.service.d/20-sandbox.conf; its secrets are in /etc/starvex/iam.env (root only).
+[Unit]
+Description=STARVEX IAM (iam.starvex.co.za, iam.clearsightedge.co.za)
+After=network-online.target postgresql@18-main.service
+Wants=network-online.target
+# Nothing to start until the first release is deployed (the release tool restarts it then).
+ConditionPathExists=/srv/iam/current/Starvex.Api.dll
+
+[Service]
+Type=exec
+User=iam
+Group=iam
+WorkingDirectory=/srv/iam/current
+ExecStart=/usr/bin/dotnet /srv/iam/current/Starvex.Api.dll
+EnvironmentFile=/etc/starvex/iam.env
+Environment=HOME=/srv/iam/shared/home
+Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=ASPNETCORE_URLS=http://127.0.0.1:5101
+Environment=Starvex__HttpPort=5101
+# IAM's own listener settings (it ignores ASPNETCORE_URLS): only Caddy on this machine reaches it.
+Environment=Starvex__HttpBindAddress=127.0.0.1
+# The key ring (it unlocks MFA, identity-provider, storage and webhook secrets): outside the code, kept by the
+# backups; step 10c copies Azure's ring in.
+Environment=Starvex__DataProtection__KeysPath=/srv/iam/shared/dp-keys
+# The database through the local socket, as starvex_app (peer login: Linux user iam, no password, RLS enforced).
+# The secrets file may not override it (step 10c drops Azure's connection settings).
+Environment="Starvex__Db__ConnectionString=Host=/var/run/postgresql;Port=5432;Database=dbStarvexIAM;Username=starvex_app;Maximum Pool Size=20"
+Environment=DOTNET_NOLOGO=1
+ReadWritePaths=/srv/iam/shared
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+MemoryMax=1536M
+CPUWeight=200
+TasksMax=1024
+
+[Install]
+WantedBy=multi-user.target

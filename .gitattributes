@@ -1,0 +1,5 @@
+# Everything that runs on the server keeps Linux line endings, or bash stops with "$'\r': command not found".
+server/** text eol=lf
+*.sh       text eol=lf
+*.ps1      text eol=crlf
+*.md       text

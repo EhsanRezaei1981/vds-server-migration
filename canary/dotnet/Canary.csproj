@@ -1,0 +1,13 @@
+<!-- STARVEX canary (step 7): stands in for IAM, PAVEX and Sprout until the real apps move (step 10).
+     deploy-canaries.ps1 builds it three times, as Starvex.Api, PAVEX.Api and Sprout.Api. -->
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseAppHost>false</UseAppHost>
+    <IsTransformWebConfigDisabled>true</IsTransformWebConfigDisabled>
+    <RootNamespace>StarvexCanary</RootNamespace>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+</Project>

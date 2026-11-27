@@ -1,0 +1,35 @@
+# STARVEX step 10f: Bite & Delight's privacy job (POPIA): npm run privacy -- <command>, as the shop's Linux user.
+#   shop-bnd-privacy@nightly.service   every night (shop-bnd-privacy.timer): deletes what is due
+#   shop-bnd-privacy@reapply.service   once after a restore: deletes again every customer deleted since the copy
+#   shop-bnd-privacy@preview.service   what tonight's run would do (journalctl -u shop-bnd-privacy@preview)
+# It is the only process given the privacy account (DB_PRIVACY_USER), from its own secrets file; the website never
+# sees that password. It reads the website's settings too (the shop's keys, mail, folders).
+# Its sandbox is shop-bnd-privacy@.service.d/20-sandbox.conf, the same as every app's.
+[Unit]
+Description=Bite & Delight privacy job (%i)
+After=network-online.target mysql.service
+Wants=network-online.target
+ConditionPathExists=/srv/shop-bnd/current/server/src/cli/privacy.ts
+
+[Service]
+Type=oneshot
+User=shop-bnd
+Group=shop-bnd
+WorkingDirectory=/srv/shop-bnd/current
+ExecStart=/usr/bin/node /srv/shop-bnd/current/server/src/cli/privacy.ts %i
+EnvironmentFile=/etc/starvex/shop-bnd.env
+EnvironmentFile=/etc/starvex/shop-bnd-privacy.env
+Environment=HOME=/srv/shop-bnd/shared/home
+Environment=NODE_ENV=production
+Environment=TRUST_PROXY=1
+Environment=DB_HOST=127.0.0.1
+Environment=DB_PORT=3306
+Environment=DB_NAME=dbshopping_bite_and_delight
+Environment=DB_SSL=false
+Environment=UPLOAD_DIR=/srv/shop-bnd/shared/uploads
+Environment=PRIVACY_DIR=/srv/shop-bnd/shared/privacy
+Environment=MAIL_DROP_DIR=/srv/shop-bnd/shared/var/emails
+ReadWritePaths=/srv/shop-bnd/shared
+MemoryMax=512M
+CPUWeight=50
+TimeoutStartSec=30min

@@ -1,0 +1,5 @@
+# STARVEX step 4: MySQL memory sizing for this server (24 GB shared with PostgreSQL and the apps).
+[mysqld]
+innodb_buffer_pool_size = 2G
+innodb_redo_log_capacity = 512M
+max_connections = 100

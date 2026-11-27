@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# starvex-health: the server's own health check (step 9). systemd runs it every morning at 06:00 UTC and
+# 5 minutes after every start (starvex-health.timer), and tells healthchecks.io the result: all well, or what
+# is wrong. healthchecks.io emails you when something is wrong, and again when it is fine again.
+#
+# It looks at what HostAfrica's resource alerts cannot see from outside the machine:
+#   - services that failed, and the ones that must always run (SSH, Caddy, both databases, fail2ban, the clock,
+#     the backup timer, automatic updates, and every app that has a release deployed, with that app's own timers)
+#   - disk space and inodes (alarm at 80 %)
+#   - the HTTPS certificate of every name in the Caddyfile (alarm under 14 days)
+#   - a restart that updates asked for and that has not happened in 26 hours
+#   - automatic updates that have not run in 48 hours
+#
+#   sudo systemctl start starvex-health     run it now (journalctl -u starvex-health shows the result)
+#   sudo starvex-health --dry-run           only print the findings; tell nobody
+set -uo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C.UTF-8
+
+readonly APPS_FILE=/usr/local/lib/starvex/apps.sh
+readonly DISK_LIMIT=80
+readonly CERT_DAYS=14
+DRY=0
+[[ ${1:-} == --dry-run ]] && DRY=1
+
+PROBLEMS=()
+good()    { printf 'OK      %s\n' "$*"; }
+problem() { printf 'PROBLEM %s\n' "$*"; PROBLEMS+=("$*"); }
+
+# 1. Failed services
+failed=$(systemctl list-units --state=failed --no-legend --plain 2>/dev/null | awk '{print $1}' | paste -sd' ')
+if [[ -z $failed ]]; then good "no failed services"; else problem "failed services: $failed"; fi
+
+# 2. What must always run
+must_run=(ssh.socket caddy.service postgresql@18-main.service mysql.service fail2ban.service chrony.service
+          starvex-backup.timer unattended-upgrades.service apt-daily-upgrade.timer)
+if [[ -r $APPS_FILE ]]; then
+  # shellcheck source=/dev/null
+  source "$APPS_FILE"
+  while read -r app; do
+    # An app with no release yet is skipped (its service waits for its first release on purpose).
+    [[ "$(systemctl show -p ConditionResult --value "$app.service" 2>/dev/null)" == no ]] && continue
+    must_run+=("$app.service")
+    # And the app's own timers (the shop's nightly privacy job, shop-bnd-privacy.timer).
+    for timer in /etc/systemd/system/"$app"-*.timer; do
+      [[ -e $timer ]] && must_run+=("${timer##*/}")
+    done
+  done < <(app_names)
+fi
+not_running=""
+for unit in "${must_run[@]}"; do
+  state=$(systemctl is-active "$unit" 2>/dev/null)
+  [[ $state == active ]] || not_running+="$unit ($state) "
+done
+if [[ -z $not_running ]]; then good "all ${#must_run[@]} services that must run are running"; else problem "not running: $not_running"; fi
+
+# 3. Disk space and inodes on every real disk (not memory filesystems, not network or other machines' drives)
+REAL_FS="-t ext4 -t ext3 -t ext2 -t xfs -t btrfs -t vfat -t zfs"
+disk_bad=""
+while read -r pct target; do
+  pct=${pct%\%}
+  [[ $pct =~ ^[0-9]+$ ]] || continue
+  (( pct >= DISK_LIMIT )) && disk_bad+="$target ${pct}% full; "
+done < <(df -P $REAL_FS 2>/dev/null | awk 'NR > 1 {print $5, $6}')
+while read -r pct target; do
+  pct=${pct%\%}
+  [[ $pct =~ ^[0-9]+$ ]] || continue
+  (( pct >= DISK_LIMIT )) && disk_bad+="$target ${pct}% of its inodes used; "
+done < <(df -Pi $REAL_FS 2>/dev/null | awk 'NR > 1 && $2 != "-" {print $5, $6}')
+root_pct=$(df -P / | awk 'NR == 2 {print $5}')
+if [[ -z $disk_bad ]]; then good "disk space fine (/ is $root_pct full)"; else problem "disk: $disk_bad"; fi
+
+# 4. The HTTPS certificate of every name Caddy serves
+names=$(cat /etc/caddy/Caddyfile /etc/caddy/sites/*.caddy 2>/dev/null \
+        | grep -E '^[[:space:]]*([a-z0-9-]+\.)+[a-z]{2,}([[:space:]]*,[[:space:]]*([a-z0-9-]+\.)+[a-z]{2,})*[[:space:]]*\{' \
+        | sed 's/{.*//' | tr ',' '\n' | tr -d ' \t' | sed '/^$/d' | sort -u)
+cert_bad="" cert_ok=0 soonest=""
+for name in $names; do
+  end=$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$name" 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | sed 's/^notAfter=//')
+  if [[ -z $end ]]; then cert_bad+="$name has no certificate; "; continue; fi
+  days=$(( ( $(date -d "$end" +%s) - $(date +%s) ) / 86400 ))
+  if (( days < CERT_DAYS )); then cert_bad+="$name expires in $days days; "; else cert_ok=$((cert_ok + 1)); fi
+  [[ -z $soonest || $days -lt ${soonest%% *} ]] && soonest="$days days ($name)"
+done
+if [[ -n $cert_bad ]]; then problem "certificates: $cert_bad"
+elif (( cert_ok > 0 )); then good "certificates fine for $cert_ok name(s); the soonest expires in $soonest"
+else problem "certificates: no website names found in /etc/caddy/Caddyfile"; fi
+
+# 5. A restart that updates asked for, and that did not happen in the 01:30 window
+if [[ -f /var/run/reboot-required ]]; then
+  hours=$(( ( $(date +%s) - $(stat -c %Y /var/run/reboot-required) ) / 3600 ))
+  if (( hours >= 26 )); then problem "a restart has been pending for $hours hours (the 01:30 automatic restart did not happen)"
+  else good "a restart is pending since $hours hours; the automatic one at 01:30 UTC will do it"; fi
+else
+  good "no restart pending"
+fi
+
+# 6. Automatic updates still running
+last=$(systemctl show apt-daily-upgrade.service -p ExecMainExitTimestamp --value 2>/dev/null)
+result=$(systemctl show apt-daily-upgrade.service -p Result --value 2>/dev/null)
+if [[ -z $last || $last == n/a ]]; then
+  uptime_h=$(( $(cut -d. -f1 /proc/uptime) / 3600 ))
+  if (( uptime_h >= 48 )); then problem "automatic updates have not run since the server started ($uptime_h hours ago)"; else good "automatic updates: not run since the restart $uptime_h hours ago (they run daily)"; fi
+else
+  age_h=$(( ( $(date +%s) - $(date -d "$last" +%s) ) / 3600 ))
+  if (( age_h >= 48 )); then problem "automatic updates last ran $age_h hours ago"
+  elif [[ $result != success ]]; then problem "the last automatic update run ended with: $result"
+  else good "automatic updates ran $age_h hours ago"; fi
+fi
+
+# Report
+host=$(hostname)
+if (( ${#PROBLEMS[@]} )); then
+  summary="$host: ${#PROBLEMS[@]} problem(s): $(printf '%s | ' "${PROBLEMS[@]}")"
+else
+  summary="$host: all well"
+fi
+echo "$summary"
+(( DRY )) && { (( ${#PROBLEMS[@]} == 0 )); exit; }
+
+# healthchecks.io ping URL, from the root-only file
+url=$(sed -n 's/^HC_PING_URL=//p' /etc/starvex/health.env 2>/dev/null | tail -n 1 | tr -d '[:space:]')
+if [[ $url =~ ^https://hc-ping\.com/[A-Za-z0-9/_-]+$ || $url =~ ^http://127\.0\.0\.1:[0-9]+/[A-Za-z0-9/_-]+$ ]]; then
+  if (( ${#PROBLEMS[@]} )); then url+="/fail"; fi
+  curl -q -fsS -m 10 --retry 3 -o /dev/null --data-raw "$summary" "$url" || { echo "healthchecks.io could not be reached"; exit 1; }
+else
+  echo "No healthchecks.io ping URL set: nobody was told. Run step 9 again to add it."
+fi
+exit 0

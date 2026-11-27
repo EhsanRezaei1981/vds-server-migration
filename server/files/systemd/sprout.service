@@ -1,0 +1,38 @@
+# STARVEX step 7: Sprout (sprout.clearsightedge.co.za).
+# Its sandbox is sprout.service.d/20-sandbox.conf; its secrets are in /etc/starvex/sprout.env (root only).
+[Unit]
+Description=Sprout (sprout.clearsightedge.co.za)
+After=network-online.target postgresql@18-main.service
+Wants=network-online.target
+# Nothing to start until the first release is deployed (the release tool restarts it then).
+ConditionPathExists=/srv/sprout/current/Sprout.Api.dll
+
+[Service]
+Type=exec
+User=sprout
+Group=sprout
+WorkingDirectory=/srv/sprout/current
+ExecStart=/usr/bin/dotnet /srv/sprout/current/Sprout.Api.dll
+EnvironmentFile=/etc/starvex/sprout.env
+Environment=HOME=/srv/sprout/shared/home
+Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=ASPNETCORE_URLS=http://127.0.0.1:5103
+# The schools' files and children's photos sit in var/tenant-files (IAM's built-in storage, relative to the code),
+# which each release reaches through its var link to /srv/sprout/shared/var; step 10e puts Azure's in. Sprout's own
+# storage root and its email drop folder are pointed at the shared folder too: the code folder is read-only.
+Environment=Sprout__StoragePath=/srv/sprout/shared/storage
+Environment=Email__DropDirectory=/srv/sprout/shared/var/emails
+# The database through the local socket, as sprout_app (peer login: Linux user sprout, no password, RLS enforced).
+# The secrets file may not override it (step 10e drops Azure's connection settings).
+Environment="Sprout__Database__ConnectionString=Host=/var/run/postgresql;Port=5432;Database=dbSprout;Username=sprout_app;Maximum Pool Size=30"
+Environment=DOTNET_NOLOGO=1
+ReadWritePaths=/srv/sprout/shared
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+MemoryMax=1536M
+CPUWeight=100
+TasksMax=1024
+
+[Install]
+WantedBy=multi-user.target

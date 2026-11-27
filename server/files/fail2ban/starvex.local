@@ -1,0 +1,14 @@
+# STARVEX step 1b: ban an address for an hour after 5 failed SSH logins within 10 minutes.
+[DEFAULT]
+bantime  = 1h
+findtime = 10m
+maxretry = 5
+# @ADMIN_IP@ is replaced with your address when step 1b runs, so your own tests never ban you.
+ignoreip = 127.0.0.1/8 ::1 @ADMIN_IP@
+
+[sshd]
+enabled = true
+backend = systemd
+# OpenSSH 10 writes its login messages from sshd-session and sshd-auth as well as sshd;
+# the stock filter only watches sshd, so it would miss most failed logins.
+journalmatch = _COMM=sshd + _COMM=sshd-session + _COMM=sshd-auth

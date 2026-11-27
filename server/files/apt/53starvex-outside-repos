@@ -1,0 +1,5 @@
+// STARVEX step 5: the nightly automatic updates also install fixes for Node (NodeSource) and Caddy.
+Unattended-Upgrade::Origins-Pattern {
+        "site=deb.nodesource.com";
+        "origin=cloudsmith/caddy/stable";
+};

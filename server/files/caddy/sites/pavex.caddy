@@ -1,0 +1,8 @@
+# STARVEX: PAVEX (pavex, port 5102), at pavex.cloud since the move (D13: no redirect from pavex.starvex.co.za, which
+# is retired). Installed by steps/10b-go-live.sh. www.pavex.cloud goes to the main name.
+pavex.cloud {
+	import app pavex 5102
+}
+www.pavex.cloud {
+	import redirect_to pavex.cloud
+}

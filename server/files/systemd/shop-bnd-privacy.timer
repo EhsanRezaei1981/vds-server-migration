@@ -1,0 +1,13 @@
+# STARVEX step 10f: Bite & Delight's privacy job every night at 00:00 UTC (02:00 in South Africa), before the
+# nightly backup (00:30 UTC), so the backup never keeps what was due to go.
+[Unit]
+Description=Bite & Delight privacy job, nightly
+
+[Timer]
+OnCalendar=*-*-* 00:00:00 UTC
+Persistent=true
+RandomizedDelaySec=5min
+Unit=shop-bnd-privacy@nightly.service
+
+[Install]
+WantedBy=timers.target

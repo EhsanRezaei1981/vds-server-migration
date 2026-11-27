@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# starvex-backup: the nightly backup (step 8). systemd starts it every night at 00:30 UTC (starvex-backup.timer).
+# By hand:  sudo systemctl start starvex-backup      then:  journalctl -u starvex-backup -n 40
+#
+# One folder per night, /var/backups/starvex/<YYYY-MM-DD_HHMM>/ (UTC), every file encrypted to the backup key
+# BEFORE it touches the disk:
+#   pg-globals.sql.age            PostgreSQL logins and their settings (pg_dumpall --globals-only)
+#   pg-<database>.dump.age        each PostgreSQL database (pg_dump, custom format), read as postgres: every row,
+#                                 whatever row-level security says
+#   mysql-<database>.sql.age      each MySQL database (mysqldump, one consistent transaction)
+#   sqlite-<app>-<file>.sql.age   each SQLite database in an app's shared folder (.dump, read as the app itself)
+#   files-<app>.tar.age           each app's shared folder: photos, project files, key ring, uploads
+#   SHA256SUMS                    the checksum of every .age file (check with: sha256sum -c SHA256SUMS)
+#   MANIFEST.txt                  what each file is and how big
+#
+# Only the backup key's PUBLIC half is on this server: it can make backups, never open them. Secrets
+# (/etc/starvex) are never backed up. The newest 14 nights are kept. healthchecks.io hears when a night starts,
+# succeeds or fails, so a night that does not happen raises an alarm by email.
+set -Eeuo pipefail
+umask 027
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C.UTF-8
+
+readonly ROOT=/var/backups/starvex
+readonly RECIPIENT_FILE=/usr/local/lib/starvex/backup-age.txt
+readonly ENV_FILE=/etc/starvex/backup.env
+readonly APPS_FILE=/usr/local/lib/starvex/apps.sh
+readonly PG_BIN=/usr/lib/postgresql/18/bin
+readonly GROUP=backup-pull
+readonly KEEP_NIGHTS=14
+readonly MIN_FREE_BYTES=$((2 * 1024 * 1024 * 1024))
+
+WORK=""
+HC_PING_URL=""
+NOTES=()
+
+say() { printf '%s\n' "$*"; }
+# ping_hc <start|fail|""> [text]: tells healthchecks.io; a failure to reach it never fails the backup itself
+ping_hc() {
+  [[ -n $HC_PING_URL ]] || return 0
+  local url=$HC_PING_URL
+  [[ -n $1 ]] && url+="/$1"
+  curl -q -fsS -m 10 --retry 3 -o /dev/null --data-raw "${2:-}" "$url" 2>/dev/null || say "warning: healthchecks.io could not be reached"
+}
+fail() {
+  trap - ERR
+  say "FAILED: $*"
+  if [[ -n $WORK && -d $WORK ]]; then rm -rf -- "$WORK"; fi
+  ping_hc fail "$(hostname): the backup FAILED: $*"
+  logger -t starvex-backup -p daemon.err -- "result=failed reason='$*'" 2>/dev/null || true
+  exit 1
+}
+# An unexpected error stops the night. Inside a subshell (a $(...)) it only ends that subshell with an error:
+# the main script checks every such result itself and reports once.
+readonly MAIN_PID=$BASHPID
+on_error() {
+  if [[ $BASHPID != "$MAIN_PID" ]]; then exit 1; fi
+  fail "unexpected error on line $1 (while running: $2)"
+}
+trap 'on_error $LINENO "$BASH_COMMAND"' ERR
+
+[[ $EUID -eq 0 ]] || { echo "Run it through systemd:  sudo systemctl start starvex-backup"; exit 2; }
+exec 9>/run/starvex-backup.lock
+flock -n 9 || fail "another backup is still running"
+
+# healthchecks.io ping URL (optional): read as data, never executed
+if [[ -r $ENV_FILE ]]; then
+  HC_PING_URL="$(sed -n 's/^HC_PING_URL=//p' "$ENV_FILE" | tail -n 1 | tr -d '[:space:]')"
+  if [[ -n $HC_PING_URL && ! $HC_PING_URL =~ ^https://hc-ping\.com/[A-Za-z0-9/_-]+$ && ! $HC_PING_URL =~ ^http://127\.0\.0\.1:[0-9]+/[A-Za-z0-9/_-]+$ ]]; then
+    NOTES+=("HC_PING_URL in $ENV_FILE is not a healthchecks.io ping address; no alarm is sent")
+    HC_PING_URL=""
+  fi
+fi
+ping_hc start
+
+RECIPIENT="$(head -n 1 "$RECIPIENT_FILE" 2>/dev/null | tr -d '[:space:]')"
+[[ $RECIPIENT =~ ^age1[0-9a-z]{58}$ ]] || fail "the backup key's public half ($RECIPIENT_FILE) is missing or not an age1... key"
+# shellcheck source=/dev/null
+source "$APPS_FILE"
+mapfile -t APPS < <(app_names)
+
+NIGHT="$(date -u +%Y-%m-%d_%H%M)"
+FINAL=$ROOT/$NIGHT
+[[ ! -e $FINAL ]] || fail "$FINAL already exists (a backup ran less than a minute ago)"
+avail="$(df --output=avail -B1 "$ROOT" | tail -n 1 | tr -d ' ')"
+(( avail > MIN_FREE_BYTES )) || fail "less than 2 GiB free on $ROOT"
+WORK=$ROOT/.$NIGHT.partial
+rm -rf -- "$WORK"
+install -d -o root -g "$GROUP" -m 0750 "$WORK"
+STARTED="$(date -u '+%Y-%m-%d %H:%M:%S')"
+MANIFEST=()
+
+# seal <file> <what> <allowed exit codes of the command> <command...>: runs the command and encrypts what it
+# prints straight into <file>. Nothing readable is ever written. Fails the night if either side fails.
+seal() {
+  local file=$1 what=$2 allowed=$3 producer encrypter
+  shift 3
+  {
+    "$@" | age -r "$RECIPIENT" -o "$WORK/$file"
+    producer=${PIPESTATUS[0]} encrypter=${PIPESTATUS[1]}
+  } || true
+  [[ " $allowed " == *" $producer "* ]] || fail "$what: $1 stopped with exit code $producer"
+  (( encrypter == 0 )) || fail "$what: encrypting it failed (age exit code $encrypter)"
+  (( producer == 0 )) || NOTES+=("$what: finished with warnings (exit code $producer)")
+  MANIFEST+=("$file	$(stat -c %s "$WORK/$file")	$what")
+  say "  ok  $file ($what)"
+}
+
+say "Backup $NIGHT into $FINAL"
+
+# PostgreSQL: every database that accepts connections, as postgres (the superuser: row-level security never hides
+# a row from it, and pg_dump would stop rather than save a filtered table)
+PG_PORT="$(pg_lsclusters -h 2>/dev/null | awk '$1 == "18" && $2 == "main" {print $3}')"
+[[ -n $PG_PORT ]] || fail "PostgreSQL 18 (main) is not on this server"
+# The lists of databases are read into a variable first: if PostgreSQL or MySQL does not answer, the night
+# fails, instead of quietly backing up nothing from it.
+pg_list="$(runuser -u postgres -- "$PG_BIN/psql" -X -qAt -v ON_ERROR_STOP=1 -h /var/run/postgresql -p "$PG_PORT" -d postgres \
+  -c "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate AND datname <> 'postgres' ORDER BY 1")" \
+  || fail "PostgreSQL did not answer (is it running?)"
+mapfile -t PG_DBS < <(grep -v '^$' <<<"$pg_list" || true)
+seal pg-globals.sql.age "PostgreSQL logins" 0 \
+  runuser -u postgres -- "$PG_BIN/pg_dumpall" -h /var/run/postgresql -p "$PG_PORT" --globals-only
+for db in "${PG_DBS[@]}"; do
+  [[ $db =~ ^[A-Za-z0-9_]+$ ]] || fail "PostgreSQL database name '$db' is not a plain name"
+  seal "pg-$db.dump.age" "PostgreSQL database $db" 0 \
+    runuser -u postgres -- "$PG_BIN/pg_dump" -h /var/run/postgresql -p "$PG_PORT" -Fc -d "$db"
+done
+
+# MySQL: every database except MySQL's own, as root through the socket, each in one consistent transaction
+my_list="$(mysql --protocol=socket -uroot -N -B -e "SELECT schema_name FROM information_schema.schemata
+  WHERE schema_name NOT IN ('mysql','information_schema','performance_schema','sys') ORDER BY 1")" \
+  || fail "MySQL did not answer (is it running?)"
+mapfile -t MY_DBS < <(grep -v '^$' <<<"$my_list" || true)
+for db in "${MY_DBS[@]}"; do
+  [[ $db =~ ^[A-Za-z0-9_]+$ ]] || fail "MySQL database name '$db' is not a plain name"
+  seal "mysql-$db.sql.age" "MySQL database $db" 0 \
+    mysqldump --protocol=socket -uroot --single-transaction --quick --routines --triggers --events --hex-blob \
+      --default-character-set=utf8mb4 --set-gtid-purged=OFF --no-tablespaces "$db"
+done
+
+# SQLite: any SQLite file in an app's shared folder, dumped as SQL by the app's own account (so the files SQLite
+# keeps next to it stay the app's), read-only
+for app in "${APPS[@]}"; do
+  while IFS= read -r -d '' f; do
+    [[ "$(head -c 15 "$f" 2>/dev/null)" == "SQLite format 3" ]] || continue
+    rel=${f#/srv/$app/shared/}
+    name="sqlite-$app-$(tr -c 'A-Za-z0-9._-' '_' <<<"$rel" | sed 's/_$//').sql.age"
+    seal "$name" "SQLite database $app:$rel" 0 runuser -u "$app" -- sqlite3 -readonly -bail "$f" .dump
+  done < <(find "/srv/$app/shared" -xdev -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) -print0 2>/dev/null)
+done
+
+# Files: each app's shared folder (tar exit code 1 means a file changed while it was read: kept, and noted)
+for app in "${APPS[@]}"; do
+  [[ -d /srv/$app/shared ]] || continue
+  seal "files-$app.tar.age" "files of $app (/srv/$app/shared)" "0 1" \
+    tar --numeric-owner --sort=name -C "/srv/$app" -cf - shared
+done
+
+# Checksums and a manifest, then the folder appears under its real name in one step
+(cd "$WORK" && sha256sum -- *.age > SHA256SUMS)
+{
+  echo "STARVEX backup $NIGHT from $(hostname --fqdn 2>/dev/null || hostname)"
+  echo "started  $STARTED UTC"
+  echo "finished $(date -u '+%Y-%m-%d %H:%M:%S') UTC"
+  echo "encrypted to $RECIPIENT (age); open with the matching private key, which is not on this server"
+  echo
+  printf 'file\tbytes\twhat\n'
+  printf '%s\n' "${MANIFEST[@]}"
+  for n in "${NOTES[@]}"; do echo "NOTE: $n"; done
+} > "$WORK/MANIFEST.txt"
+chown root:"$GROUP" "$WORK"/*
+chmod 0640 "$WORK"/*
+mv -T "$WORK" "$FINAL"
+WORK=""
+
+# Keep the newest nights; remove half-finished folders a crashed run may have left
+mapfile -t NIGHTS < <(find "$ROOT" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended \
+  -regex '.*/[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4}' -printf '%f\n' | sort)
+for ((i = 0; i < ${#NIGHTS[@]} - KEEP_NIGHTS; i++)); do rm -rf -- "${ROOT:?}/${NIGHTS[i]}"; done
+find "$ROOT" -mindepth 1 -maxdepth 1 -type d -name '.*.partial' -mmin +720 -exec rm -rf -- {} +
+
+total="$(du -sb "$FINAL" | awk '{print $1}')"
+summary="$(hostname): backup $NIGHT ok, ${#MANIFEST[@]} files, $((total / 1024)) KiB, ${#PG_DBS[@]} PostgreSQL + ${#MY_DBS[@]} MySQL databases, ${#APPS[@]} apps' files"
+for n in "${NOTES[@]}"; do say "NOTE: $n"; summary+="; NOTE: $n"; done
+say "$summary"
+logger -t starvex-backup -p daemon.info -- "result=ok night=$NIGHT files=${#MANIFEST[@]} bytes=$total" 2>/dev/null || true
+ping_hc "" "$summary"

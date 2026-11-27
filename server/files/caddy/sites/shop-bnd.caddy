@@ -1,0 +1,10 @@
+# STARVEX: the Bite & Delight shop (shop-bnd, port 5201). Installed by steps/10b-go-live.sh. One server answers both
+# names: the shop picks the website or the admin area by the address (WEBSITE_URL, ADMIN_URL), so Caddy passes the
+# Host header through unchanged. www.biteanddelight.co.za goes to the main name (D12); the shop's mail stays on
+# mail.biteanddelight.co.za at the old host, which this server never touches.
+biteanddelight.co.za, admin.biteanddelight.co.za {
+	import app shop-bnd 5201
+}
+www.biteanddelight.co.za {
+	import redirect_to biteanddelight.co.za
+}

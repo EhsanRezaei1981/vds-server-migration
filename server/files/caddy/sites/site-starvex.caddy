@@ -1,0 +1,7 @@
+# STARVEX: starvex.co.za, the website (site-starvex, port 5301). Installed by steps/10b-go-live.sh.
+starvex.co.za {
+	import app site-starvex 5301
+}
+www.starvex.co.za {
+	import redirect_to starvex.co.za
+}

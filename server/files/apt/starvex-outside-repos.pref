@@ -1,0 +1,20 @@
+# STARVEX step 5: each outside repo may supply only its own program.
+# The named package gets priority 600 (preferred over Ubuntu's older one). Anything else those repos might
+# ever offer gets priority 1: it is never installed or upgraded over Ubuntu's packages, so a compromised
+# outside repo cannot slip in, say, its own openssl. The specific entries come first: the first match wins.
+
+Package: nodejs
+Pin: origin "deb.nodesource.com"
+Pin-Priority: 600
+
+Package: caddy
+Pin: origin "dl.cloudsmith.io"
+Pin-Priority: 600
+
+Package: *
+Pin: origin "deb.nodesource.com"
+Pin-Priority: 1
+
+Package: *
+Pin: origin "dl.cloudsmith.io"
+Pin-Priority: 1

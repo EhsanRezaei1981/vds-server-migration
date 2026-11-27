@@ -1,0 +1,5 @@
+# STARVEX: Sprout (sprout, port 5103), Clearsight Edge's school app. Installed by steps/10b-go-live.sh.
+# It signs in through IAM at iam.clearsightedge.co.za, on this server too.
+sprout.clearsightedge.co.za {
+	import app sprout 5103
+}

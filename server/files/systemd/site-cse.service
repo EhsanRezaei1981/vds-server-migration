@@ -1,0 +1,32 @@
+# STARVEX step 7: clearsightedge.co.za website.
+# Its sandbox is site-cse.service.d/20-sandbox.conf; its secrets are in /etc/starvex/site-cse.env (root only).
+[Unit]
+Description=clearsightedge.co.za website
+After=network-online.target
+Wants=network-online.target
+# Nothing to start until the first release is deployed (the release tool restarts it then).
+ConditionPathExists=/srv/site-cse/current/server.js
+
+[Service]
+Type=exec
+User=site-cse
+Group=site-cse
+WorkingDirectory=/srv/site-cse/current
+ExecStart=/usr/bin/node /srv/site-cse/current/server.js
+EnvironmentFile=/etc/starvex/site-cse.env
+Environment=HOME=/srv/site-cse/shared/home
+Environment=NODE_ENV=production
+Environment=PORT=5302
+Environment=HOST=127.0.0.1
+Environment=CONFIG_FILE=/srv/site-cse/shared/var/config.json
+Environment=DATABASE_PATH=/srv/site-cse/shared/var/dbPortal.db
+ReadWritePaths=/srv/site-cse/shared
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+MemoryMax=384M
+CPUWeight=50
+TasksMax=1024
+
+[Install]
+WantedBy=multi-user.target

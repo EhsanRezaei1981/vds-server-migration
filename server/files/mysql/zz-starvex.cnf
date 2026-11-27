@@ -1,0 +1,19 @@
+# STARVEX step 3: MySQL's base settings. The name starts with "zz" so it is read after Ubuntu's own
+# mysqld.cnf and its values win. Step 4 adds memory sizing and the app accounts.
+[mysqld]
+# This machine only. The second protocol (X protocol, port 33060) is not used by any app, so it is off.
+bind-address = 127.0.0.1
+mysqlx = OFF
+# No loading of files from the server's disk through SQL; no name lookups when someone connects.
+local_infile = OFF
+skip_name_resolve = ON
+# Same behaviour as Azure Database for MySQL: UTC, strict SQL mode, utf8mb4.
+default_time_zone = '+00:00'
+sql_mode = ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
+character_set_server = utf8mb4
+collation_server = utf8mb4_0900_ai_ci
+log_bin_trust_function_creators = ON
+# Keep the change log (binary log) 7 days instead of 30, so it can't fill the disk.
+binlog_expire_logs_seconds = 604800
+# Encryption on the wire is not required: MySQL is reachable from this machine only, so nothing crosses a network.
+require_secure_transport = OFF

@@ -1,0 +1,7 @@
+# STARVEX: clearsightedge.co.za, the website (site-cse, port 5302). Installed by steps/10b-go-live.sh.
+clearsightedge.co.za {
+	import app site-cse 5302
+}
+www.clearsightedge.co.za {
+	import redirect_to clearsightedge.co.za
+}

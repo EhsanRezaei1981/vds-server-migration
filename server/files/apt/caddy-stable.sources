@@ -1,0 +1,8 @@
+# STARVEX step 5: Caddy from its own official repo (Ubuntu 26.04 only has 2.6.2, from 2022).
+# The key is pinned by fingerprint in the kit; preferences.d lets this repo supply caddy only.
+Types: deb
+URIs: https://dl.cloudsmith.io/public/caddy/stable/deb/debian
+Suites: any-version
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/caddy-stable.asc

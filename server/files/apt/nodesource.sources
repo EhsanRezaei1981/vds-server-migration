@@ -1,0 +1,8 @@
+# STARVEX step 5: Node 24 from NodeSource (Ubuntu 26.04 only has Node 22; the shops need 24.22.1+).
+# The key is pinned by fingerprint in the kit; preferences.d lets this repo supply nodejs only.
+Types: deb
+URIs: https://deb.nodesource.com/node_24.x
+Suites: nodistro
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/nodesource.asc

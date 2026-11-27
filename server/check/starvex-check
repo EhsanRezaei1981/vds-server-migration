@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# starvex-check: re-runs the security checks of one step of the STARVEX runbook, or of all steps.
+#
+#   sudo starvex-check 1        checks for step 1
+#   sudo starvex-check all      every step installed so far (the monthly drift check)
+#
+# Every line says PASS, FAIL or NOTE (---- lines are information). The whole output is also saved
+# in /var/log/starvex-setup/. The exit code is 0 only when nothing failed.
+set -uo pipefail
+
+LIB=/usr/local/lib/starvex-check
+LOG_DIR=/var/log/starvex-setup
+KIT=/opt/starvex-kit
+
+[[ $EUID -eq 0 ]] || { echo "Run it with sudo:   sudo starvex-check ${1:-1}"; exit 2; }
+cd / || exit 2   # some tools (Lynis) read files relative to the current folder; never depend on where you stand
+[[ $# -eq 1 ]] || { echo "Usage:   sudo starvex-check <step number>     or     sudo starvex-check all"; exit 2; }
+
+if [[ $1 == all ]]; then
+  mapfile -t CHECK_FILES < <(ls "$LIB"/[0-9][0-9].sh 2>/dev/null)
+  LABEL=all
+elif [[ $1 =~ ^[0-9]{1,2}$ ]]; then
+  printf -v n '%02d' "$((10#$1))"
+  CHECK_FILES=("$LIB/$n.sh")
+  LABEL="step-$n"
+else
+  echo "Unknown step '$1'. Use a number, e.g.  sudo starvex-check 1"; exit 2
+fi
+for f in "${CHECK_FILES[@]}"; do
+  [[ -f $f ]] || { echo "No checks are installed for step ${n:-?} yet."; exit 2; }
+done
+
+install -d -m 0700 "$LOG_DIR"
+LOG="$LOG_DIR/$LABEL-$(date -u +%Y%m%dT%H%M%SZ).txt"
+exec > >(tee "$LOG") 2>&1
+
+PASS=0 FAIL=0 NOTE=0
+pass()    { printf '  PASS  %s\n' "$*"; PASS=$((PASS + 1)); }
+fail()    { printf '  FAIL  %s\n' "$*"; FAIL=$((FAIL + 1)); }
+note()    { printf '  NOTE  %s\n' "$*"; NOTE=$((NOTE + 1)); }
+info()    { printf '  ----  %s\n' "$*"; }
+section() { printf '\n%s\n' "$*"; }
+# expect <what> <actual value> <wanted value>
+expect()  { if [[ "$2" == "$3" ]]; then pass "$1: $2"; else fail "$1: is '${2:-nothing}', should be '$3'"; fi; }
+
+printf 'starvex-check %s on %s, %s UTC\n' "$1" "$(hostname)" "$(date -u '+%Y-%m-%d %H:%M')"
+for f in "${CHECK_FILES[@]}"; do
+  # shellcheck disable=SC1090
+  source "$f"
+done
+
+printf '\nResult: %d PASS, %d FAIL, %d NOTE\n' "$PASS" "$FAIL" "$NOTE"
+printf 'Saved in %s\n' "$LOG"
+chmod 600 "$LOG"
+(( FAIL == 0 ))

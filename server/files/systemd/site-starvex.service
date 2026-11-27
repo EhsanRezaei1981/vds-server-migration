@@ -1,0 +1,32 @@
+# STARVEX step 7: starvex.co.za website.
+# Its sandbox is site-starvex.service.d/20-sandbox.conf; its secrets are in /etc/starvex/site-starvex.env (root only).
+[Unit]
+Description=starvex.co.za website
+After=network-online.target
+Wants=network-online.target
+# Nothing to start until the first release is deployed (the release tool restarts it then).
+ConditionPathExists=/srv/site-starvex/current/server.js
+
+[Service]
+Type=exec
+User=site-starvex
+Group=site-starvex
+WorkingDirectory=/srv/site-starvex/current
+ExecStart=/usr/bin/node /srv/site-starvex/current/server.js
+EnvironmentFile=/etc/starvex/site-starvex.env
+Environment=HOME=/srv/site-starvex/shared/home
+Environment=NODE_ENV=production
+Environment=PORT=5301
+Environment=HOST=127.0.0.1
+Environment=CONFIG_FILE=/srv/site-starvex/shared/var/config.json
+Environment=DATABASE_PATH=/srv/site-starvex/shared/var/dbPortal.db
+ReadWritePaths=/srv/site-starvex/shared
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+MemoryMax=384M
+CPUWeight=50
+TasksMax=1024
+
+[Install]
+WantedBy=multi-user.target

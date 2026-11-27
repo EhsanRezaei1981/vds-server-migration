@@ -1,0 +1,73 @@
+# STARVEX step 6: the first website, vds1.starvex.co.za, with a certificate from Let's Encrypt.
+# Caddy gets and renews certificates by itself and redirects every http:// request to https://.
+{
+	# Caddy's control channel: a socket file only the caddy account can open, instead of the default
+	# localhost:2019 port that every program on this server could use to reconfigure Caddy.
+	admin unix//run/caddy/admin.sock|0600
+
+	# Contact address for Let's Encrypt: only for notices about this server's certificates.
+	email ehsan.rezaei@starvex.co.za
+}
+
+# Security headers for pages Caddy serves itself. (The apps, added from step 10, set most of their own;
+# their sites will only fill in what an app leaves out.)
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+		Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
+		-Server
+	}
+}
+
+# Each app's site, written once and reused: compress, fill in any security header the app leaves out, hide
+# the server software, log each site to its own file (kept 30 days: the logs hold visitors' addresses), and
+# forward to the app on this machine. During an app's restart Caddy waits up to 15 seconds for it.
+# No other website may show an app's pages inside a frame (clickjacking): an app that sets its own
+# X-Frame-Options or Content-Security-Policy keeps it (the websites allow their own frames, the shop has a full
+# policy). For the others, step 12 found none of the three apps frames its own pages from the server (PAVEX's report
+# preview is srcdoc and Sprout's viewer a blob:, which these headers do not touch).
+#   import app <log name> <port>
+(app) {
+	encode zstd gzip
+	header {
+		-Server
+		-X-Powered-By
+		?Strict-Transport-Security "max-age=31536000"
+		?X-Content-Type-Options "nosniff"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		?X-Frame-Options "DENY"
+		?Content-Security-Policy "frame-ancestors 'none'"
+	}
+	log {
+		output file /var/log/caddy/{args[0]}.log {
+			roll_size 50MiB
+			roll_keep_for 720h
+		}
+	}
+	reverse_proxy 127.0.0.1:{args[1]} {
+		lb_try_duration 15s
+	}
+}
+
+# A name that only sends visitors on to the main one (www -> apex), keeping the rest of the address. It sends
+# HSTS too, so a browser that once used www never tries plain http for it again, and does not name the server.
+#   import redirect_to <main name>
+(redirect_to) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	redir https://{args[0]}{uri} permanent
+}
+
+# The server's own name: a plain page that proves HTTPS works before any app moves.
+vds1.starvex.co.za {
+	import security_headers
+	respond "VDS ready" 200
+}
+
+# The apps that are live: one file each, added by steps/10b-go-live.sh once its DNS points here.
+import sites/*.caddy

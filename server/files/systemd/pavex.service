@@ -1,0 +1,36 @@
+# STARVEX step 7: PAVEX (pavex.cloud).
+# Its sandbox is pavex.service.d/20-sandbox.conf; its secrets are in /etc/starvex/pavex.env (root only).
+[Unit]
+Description=PAVEX (pavex.cloud)
+After=network-online.target postgresql@18-main.service
+Wants=network-online.target
+# Nothing to start until the first release is deployed (the release tool restarts it then).
+ConditionPathExists=/srv/pavex/current/PAVEX.Api.dll
+
+[Service]
+Type=exec
+User=pavex
+Group=pavex
+WorkingDirectory=/srv/pavex/current
+ExecStart=/usr/bin/dotnet /srv/pavex/current/PAVEX.Api.dll
+EnvironmentFile=/etc/starvex/pavex.env
+Environment=HOME=/srv/pavex/shared/home
+Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=ASPNETCORE_URLS=http://127.0.0.1:5102
+# The project files (and the .tenant-id they were written with): outside the code, kept by the backups; step 10d
+# puts Azure's in. Absolute, so it never follows the release folder.
+Environment=Pavex__StoragePath=/srv/pavex/shared/storage
+# The database through the local socket, as pavex_app (peer login: Linux user pavex, no password, RLS enforced).
+# The secrets file may not override it (step 10d drops Azure's connection settings).
+Environment="Pavex__Database__ConnectionString=Host=/var/run/postgresql;Port=5432;Database=dbPavex;Username=pavex_app;Maximum Pool Size=20"
+Environment=DOTNET_NOLOGO=1
+ReadWritePaths=/srv/pavex/shared
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+MemoryMax=2G
+CPUWeight=100
+TasksMax=1024
+
+[Install]
+WantedBy=multi-user.target

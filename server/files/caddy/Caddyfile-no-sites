@@ -1,0 +1,6 @@
+# STARVEX step 5: Caddy runs with no websites yet. Step 6 adds the first one (vds1.starvex.co.za).
+{
+	# Caddy's control channel: a socket file only the caddy account can open, instead of the default
+	# localhost:2019 port that every program on this server could use to reconfigure Caddy.
+	admin unix//run/caddy/admin.sock|0600
+}

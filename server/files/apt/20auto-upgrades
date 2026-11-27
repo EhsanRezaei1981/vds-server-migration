@@ -1,0 +1,4 @@
+// STARVEX step 1b: check for updates and install them every day.
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::AutocleanInterval "7";

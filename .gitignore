@@ -1,0 +1,16 @@
+# Check results from your PC (may contain your IP address)
+pc/logs/
+
+# Never commit secrets or private keys
+*.key
+*.pem
+*.env
+id_*
+!*.pub
+vds_admin
+vds_deploy
+vds_backup
+
+# Canary build output (deploy-canaries.ps1 builds in %TEMP%, never here)
+canary/dotnet/bin/
+canary/dotnet/obj/

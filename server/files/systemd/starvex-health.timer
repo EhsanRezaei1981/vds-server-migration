@@ -1,0 +1,12 @@
+# STARVEX step 9: the health check every morning at 06:00 UTC (08:00 in South Africa), after the night's backup
+# and the 01:30 update window, and 5 minutes after every start of the server.
+[Unit]
+Description=STARVEX health check, daily and after every start
+
+[Timer]
+OnCalendar=*-*-* 06:00:00 UTC
+OnBootSec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

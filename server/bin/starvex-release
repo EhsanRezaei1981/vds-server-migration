@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+# starvex-release: the one program the deploy login runs (installed by step 7 as /usr/local/sbin/starvex-release).
+#
+# SSH starts it for every connection made with the deploy key, whatever was asked for; the request itself
+# arrives in SSH_ORIGINAL_COMMAND and must be one of:
+#
+#   release <app> <version>   a new release: a .tar.gz of the app's files arrives on standard input
+#   rollback <app>            back to the release that ran before the current one
+#   status                    every app: running or not, current and previous release
+#
+# A release is unpacked into /srv/<app>/releases/<version>, checked, made /srv/<app>/current, and the app is
+# restarted. If it does not answer afterwards, the previous release is put back by itself.
+set -Eeuo pipefail
+umask 027
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C.UTF-8
+
+readonly APPS_FILE=/usr/local/lib/starvex/apps.sh
+readonly MAX_UPLOAD_BYTES=$((1024 * 1024 * 1024))           # 1 GiB, compressed
+readonly MAX_UNPACKED_BYTES=$((4 * 1024 * 1024 * 1024))     # 4 GiB, unpacked
+readonly MAX_FILES=200000
+readonly MIN_FREE_BYTES=$((2 * 1024 * 1024 * 1024))         # keep 2 GiB free on /srv
+readonly KEEP_RELEASES=5
+readonly VERSION_RE='^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{1,4}$'
+
+REQUEST="${SSH_ORIGINAL_COMMAND:-}"
+REQUEST="${REQUEST//[^[:print:]]/?}"                         # for messages and the log only
+FROM="${SSH_CONNECTION%% *}"
+
+log()  { logger -t starvex-release -p auth.notice -- "from=${FROM:-local} request='${REQUEST:0:120}' $*" 2>/dev/null || true; }
+say()  { printf '%s\n' "$*"; }
+die()  { printf 'STOPPED: %s\n' "$*" >&2; log "result=stopped reason='$*'"; exit 1; }
+trap 'die "unexpected error on line $LINENO (while running: $BASH_COMMAND)"' ERR
+
+usage() {
+  [[ -n ${1:-} ]] && printf 'STOPPED: %s\n\n' "$1" >&2
+  cat >&2 <<EOF
+This login only deploys apps. It understands:
+
+  release <app> <version>    with a .tar.gz of the app on standard input
+  rollback <app>             back to the release that ran before
+  status                     what runs where
+
+Apps:     $(app_names | paste -sd' ')
+Version:  YYYY.MM.DD.N, e.g. 2026.11.28.1 (each version is used once)
+EOF
+  log "result=usage"
+  exit 2
+}
+
+[[ -r $APPS_FILE ]] || die "the app list $APPS_FILE is missing. Run step 7 again."
+# shellcheck source=/dev/null
+source "$APPS_FILE"
+[[ "$(id -un)" == deploy ]] || die "this tool runs as the deploy login only (it was started as $(id -un))."
+
+check_app() {
+  [[ $1 =~ ^[a-z][a-z0-9-]{1,30}$ ]] && app_line "$1" >/dev/null || usage "unknown app '$1'."
+}
+check_version() {
+  [[ $1 =~ $VERSION_RE ]] || usage "'$1' is not a version number (YYYY.MM.DD.N)."
+}
+
+# lock_app <app>: one release or rollback per app at a time
+lock_app() {
+  exec 9>>"/srv/$1/releases/.lock"
+  flock -n 9 || die "another release or rollback of $1 is running. Try again in a minute."
+}
+
+# switch_to <app> <version>: /srv/<app>/current -> releases/<version>, remembering the one before as previous.
+# Each link is replaced in one step (rename), so the app never sees a missing or half-written link.
+switch_to() {
+  local base=/srv/$1 now
+  now="$(readlink "$base/current" 2>/dev/null || true)"
+  if [[ -n $now && $now != "releases/$2" ]]; then
+    ln -sfn "$now" "$base/.previous.new"
+    mv -T "$base/.previous.new" "$base/previous"
+  fi
+  ln -sfn "releases/$2" "$base/.current.new"
+  mv -T "$base/.current.new" "$base/current"
+}
+
+# answers <app>: restart the app, then wait until it answers on its health path and stays up
+answers() {
+  local app=$1 port health wait_s code pid deadline
+  read -r _ port _ health wait_s <<<"$(app_line "$app")"
+  sudo -n /usr/bin/systemctl restart "$app.service" || return 1
+  deadline=$((SECONDS + wait_s))
+  while (( SECONDS < deadline )); do
+    code="$(curl -q -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$port$health" || true)"
+    if [[ $code =~ ^[234][0-9][0-9]$ && "$(systemctl is-active "$app.service" || true)" == active ]]; then
+      # It answered. It must still be the same process a few seconds later (not crashing and restarting).
+      pid="$(systemctl show -p MainPID --value "$app.service")"
+      sleep 5
+      if [[ "$(systemctl is-active "$app.service" || true)" == active && "$(systemctl show -p MainPID --value "$app.service")" == "$pid" ]]; then
+        ANSWER="HTTP $code on $health"
+        return 0
+      fi
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+# prune <app>: keep the newest releases; never remove the current or the previous one
+prune() {
+  local base=/srv/$1 cur prev all i
+  cur="$(readlink "$base/current" 2>/dev/null || true)"
+  prev="$(readlink "$base/previous" 2>/dev/null || true)"
+  mapfile -t all < <(find "$base/releases" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' | sort -V)
+  for ((i = 0; i < ${#all[@]} - KEEP_RELEASES; i++)); do
+    [[ "releases/${all[i]}" == "$cur" || "releases/${all[i]}" == "$prev" ]] && continue
+    rm -rf -- "${base:?}/releases/${all[i]}"
+  done
+}
+
+# unpack <archive> <folder>: unpacks a release that came from the outside, refusing anything unsafe.
+# Python's "data" filter refuses absolute paths, "..", links that leave the folder, devices and set-id bits.
+unpack() {
+  python3 -I -c '
+import os, sys, tarfile
+src, dest, max_bytes, max_files = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+total = count = 0
+def guard(member, path):
+    global total, count
+    member = tarfile.data_filter(member, path)
+    parts = [p for p in os.path.normpath(member.name).split("/") if p not in ("", ".")]
+    if parts[:1] == ["var"]:
+        raise ValueError("it contains \"var\", which is reserved: each release gets var linked to the shared folder")
+    count += 1
+    total += max(member.size, 0)
+    if count > max_files:
+        raise ValueError("more than %d files" % max_files)
+    if total > max_bytes:
+        raise ValueError("larger than %d bytes once unpacked" % max_bytes)
+    return member
+try:
+    with tarfile.open(src, mode="r:gz") as tar:
+        tar.extractall(dest, filter=guard)
+except (tarfile.TarError, ValueError, OSError, EOFError) as error:
+    print("the upload is not a usable release: %s" % error, file=sys.stderr)
+    sys.exit(1)
+' "$1" "$2" "$MAX_UNPACKED_BYTES" "$MAX_FILES"
+}
+
+cmd_release() {
+  local app=$1 version=$2 base entry size avail
+  check_app "$app"
+  check_version "$version"
+  base=/srv/$app
+  read -r _ _ entry _ _ <<<"$(app_line "$app")"
+  lock_app "$app"
+  [[ ! -e $base/releases/$version ]] || die "$app $version already exists. Every release needs a new version number."
+  INCOMING=$base/releases/.incoming-$version.tar.gz
+  PARTIAL=$base/releases/.partial-$version
+  trap 'rm -rf -- "$INCOMING" "$PARTIAL"' EXIT
+  rm -rf -- "$INCOMING" "$PARTIAL"
+
+  say "Receiving $app $version ..."
+  head -c $((MAX_UPLOAD_BYTES + 1)) >"$INCOMING"
+  size="$(stat -c %s "$INCOMING")"
+  (( size > 0 )) || die "nothing arrived. Send the release as a .tar.gz on standard input."
+  (( size <= MAX_UPLOAD_BYTES )) || die "the upload is larger than 1 GiB."
+  avail="$(df --output=avail -B1 "$base/releases" | tail -n 1 | tr -d ' ')"
+  (( avail > MIN_FREE_BYTES )) || die "less than 2 GiB free on /srv. Nothing was changed."
+  say "Received $((size / 1024)) KiB. Checking and unpacking ..."
+
+  mkdir "$PARTIAL"
+  unpack "$INCOMING" "$PARTIAL" || die "nothing was changed."
+  [[ -f $PARTIAL/$entry && ! -L $PARTIAL/$entry ]] || die "the release has no $entry, so it is not $app. Nothing was changed."
+  if [[ $entry == *.dll ]]; then
+    [[ -f $PARTIAL/${entry%.dll}.runtimeconfig.json ]] \
+      || die "the release has no ${entry%.dll}.runtimeconfig.json (publish it framework-dependent). Nothing was changed."
+  fi
+  ln -s "$base/shared/var" "$PARTIAL/var"
+  chgrp -R -h "$app" "$PARTIAL"
+  chmod -R u=rwX,g=rX,o= "$PARTIAL"
+  mv -T "$PARTIAL" "$base/releases/$version"
+  rm -f -- "$INCOMING"
+
+  switch_to "$app" "$version"
+  say "Restarting $app on $version ..."
+  if answers "$app"; then
+    prune "$app"
+    say "OK: $app $version is live ($ANSWER)."
+    log "result=live app=$app version=$version"
+    return 0
+  fi
+
+  local prev
+  prev="$(readlink "$base/previous" 2>/dev/null || true)"
+  if [[ -z $prev || ! -d $base/$prev ]]; then
+    log "result=failed app=$app version=$version rollback=none"
+    die "$app $version does not answer, and there is no earlier release to go back to. Look at the log: sudo journalctl -u $app -n 80"
+  fi
+  say "$app $version does not answer. Going back to ${prev#releases/} ..."
+  switch_to "$app" "${prev#releases/}"
+  if answers "$app"; then
+    log "result=rolled-back app=$app version=$version back-to=${prev#releases/}"
+    die "$app $version did not answer, so ${prev#releases/} was put back and answers again. Look at the log: sudo journalctl -u $app -n 80"
+  fi
+  log "result=failed app=$app version=$version rollback=failed"
+  die "$app $version did not answer, and ${prev#releases/} did not either after going back. Look at the log now: sudo journalctl -u $app -n 80"
+}
+
+cmd_rollback() {
+  local app=$1 base cur prev
+  check_app "$app"
+  base=/srv/$app
+  lock_app "$app"
+  cur="$(readlink "$base/current" 2>/dev/null || true)"
+  prev="$(readlink "$base/previous" 2>/dev/null || true)"
+  [[ -n $prev && -d $base/$prev && $prev != "$cur" ]] || die "$app has no earlier release to go back to."
+  say "Going back from ${cur#releases/} to ${prev#releases/} ..."
+  switch_to "$app" "${prev#releases/}"
+  answers "$app" || die "${prev#releases/} does not answer either. Look at the log: sudo journalctl -u $app -n 80"
+  say "OK: $app ${prev#releases/} is live again ($ANSWER). Rolling back once more returns to ${cur#releases/}."
+  log "result=rolled-back app=$app from=${cur#releases/} to=${prev#releases/}"
+}
+
+cmd_status() {
+  local app cur prev count
+  printf '%-13s %-10s %-16s %-16s %s\n' app state current previous releases
+  while read -r app; do
+    cur="$(readlink "/srv/$app/current" 2>/dev/null || true)"
+    prev="$(readlink "/srv/$app/previous" 2>/dev/null || true)"
+    count="$(find "/srv/$app/releases" -mindepth 1 -maxdepth 1 -type d ! -name '.*' 2>/dev/null | wc -l)"
+    printf '%-13s %-10s %-16s %-16s %s\n' "$app" "$(systemctl is-active "$app.service" 2>/dev/null || true)" \
+           "${cur#releases/}" "${prev#releases/}" "$count"
+  done < <(app_names)
+  log "result=status"
+}
+
+read -r -a words <<<"${SSH_ORIGINAL_COMMAND:-}"
+case "${words[0]:-}" in
+  release)  (( ${#words[@]} == 3 )) || usage "release needs an app and a version."; cmd_release "${words[1]}" "${words[2]}" ;;
+  rollback) (( ${#words[@]} == 2 )) || usage "rollback needs an app."; cmd_rollback "${words[1]}" ;;
+  status)   (( ${#words[@]} == 1 )) || usage "status takes nothing else."; cmd_status ;;
+  '')       usage ;;
+  *)        usage "unknown request '${words[0]//[^[:print:]]/?}'." ;;
+esac

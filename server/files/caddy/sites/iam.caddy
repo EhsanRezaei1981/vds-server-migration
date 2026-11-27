@@ -1,0 +1,6 @@
+# STARVEX: IAM (iam, port 5101). Installed by steps/10b-go-live.sh. Both names are the same IAM: the name a
+# person opens picks the brand (iam.clearsightedge.co.za is Clearsight Edge's organisation hostname), so Caddy
+# passes the Host header through unchanged and IAM never trusts X-Forwarded-Host.
+iam.starvex.co.za, iam.clearsightedge.co.za {
+	import app iam 5101
+}
