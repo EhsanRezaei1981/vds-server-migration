@@ -1,0 +1,13 @@
+# STARVEX step 10g: Royal Persian Carpets' privacy job every night at 00:10 UTC (02:10 in South Africa), before the
+# nightly backup (00:30 UTC), so the backup never keeps what was due to go.
+[Unit]
+Description=Royal Persian Carpets privacy job, nightly
+
+[Timer]
+OnCalendar=*-*-* 00:10:00 UTC
+Persistent=true
+RandomizedDelaySec=5min
+Unit=shop-rpc-privacy@nightly.service
+
+[Install]
+WantedBy=timers.target

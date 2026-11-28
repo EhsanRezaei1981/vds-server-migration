@@ -1,0 +1,9 @@
+# STARVEX: the Royal Persian Carpets shop (shop-rpc, port 5202). Installed by steps/10b-go-live.sh. One server answers
+# both names: the shop picks the website or the admin area by the address (WEBSITE_URL, ADMIN_URL), so Caddy passes the
+# Host header through unchanged. www.royalpersiancarpets.co.za goes to the main name.
+royalpersiancarpets.co.za, admin.royalpersiancarpets.co.za {
+	import app shop-rpc 5202
+}
+www.royalpersiancarpets.co.za {
+	import redirect_to royalpersiancarpets.co.za
+}

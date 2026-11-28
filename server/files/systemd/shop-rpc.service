@@ -1,0 +1,44 @@
+# STARVEX step 7: Royal Persian Carpets shop (royalpersiancarpets.co.za).
+# Its sandbox is shop-rpc.service.d/20-sandbox.conf; its secrets are in /etc/starvex/shop-rpc.env (root only).
+[Unit]
+Description=Royal Persian Carpets shop (royalpersiancarpets.co.za)
+After=network-online.target mysql.service
+Wants=network-online.target
+# Nothing to start until the first release is deployed (the release tool restarts it then).
+ConditionPathExists=/srv/shop-rpc/current/server/src/main.ts
+
+[Service]
+Type=exec
+User=shop-rpc
+Group=shop-rpc
+WorkingDirectory=/srv/shop-rpc/current
+ExecStart=/usr/bin/node /srv/shop-rpc/current/server/src/main.ts
+EnvironmentFile=/etc/starvex/shop-rpc.env
+Environment=HOME=/srv/shop-rpc/shared/home
+Environment=NODE_ENV=production
+Environment=API_HOST=127.0.0.1
+Environment=API_PORT=5202
+# Caddy on this machine is the one proxy in front (it sets the client's address in X-Forwarded-For).
+Environment=TRUST_PROXY=1
+# The database on this machine, as the website's own account (step 10g makes it; its password is in the env file).
+# DB_SSL off is allowed for a database on this machine only (config.ts refuses it for any other host).
+Environment=DB_HOST=127.0.0.1
+Environment=DB_PORT=3306
+Environment=DB_NAME=dbshopping_royalpersiancarpets
+Environment=DB_USER=rpc_app
+Environment=DB_SSL=false
+# The photos and the privacy job's working files: outside the code, kept by the backups (absolute: relative paths
+# would start at server/, inside the read-only release). Emails only go to files when MAIL_TRANSPORT=file.
+Environment=UPLOAD_DIR=/srv/shop-rpc/shared/uploads
+Environment=PRIVACY_DIR=/srv/shop-rpc/shared/privacy
+Environment=MAIL_DROP_DIR=/srv/shop-rpc/shared/var/emails
+ReadWritePaths=/srv/shop-rpc/shared
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+MemoryMax=768M
+CPUWeight=100
+TasksMax=1024
+
+[Install]
+WantedBy=multi-user.target

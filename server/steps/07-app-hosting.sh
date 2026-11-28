@@ -28,7 +28,7 @@ mapfile -t APPS < <(app_names)
 for need in dotnet node caddy curl python3 flock; do
   command -v "$need" >/dev/null || die "$need is missing. Steps 5 and 6 come before step 7."
 done
-for u in iam pavex sprout shop-bnd; do id "$u" >/dev/null 2>&1 || die "Linux account $u is missing. Step 4 comes before step 7."; done
+for u in iam pavex sprout shop-bnd shop-rpc; do id "$u" >/dev/null 2>&1 || die "Linux account $u is missing. Step 4 comes before step 7."; done
 for k in deploy backup; do
   [[ -s $KIT_DIR/keys/$k.pub ]] || die "the kit is missing keys/$k.pub (your PC's vds_$k.pub)."
   ssh-keygen -lf "$KIT_DIR/keys/$k.pub" >/dev/null 2>&1 || die "keys/$k.pub is not a valid public key."

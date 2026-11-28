@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # STARVEX step 4: lock down both databases and create the empty app databases.
 #
-#   Linux       one locked account per app (iam, pavex, sprout, shop-bnd): no shell, no login
+#   Linux       one locked account per app (iam, pavex, sprout, shop-bnd, shop-rpc): no shell, no login
 #   PostgreSQL  login rules (apps: own Linux account, own database, no password; migration logins:
 #               password, from this machine only), memory sizing, settings files readable by postgres
 #               only, and three empty databases: dbStarvexIAM, dbPavex, dbSprout
-#   MySQL       memory sizing, the empty database dbshopping_bite_and_delight and its migration login
-#               bnd_admin (from this machine only, rights on that database only)
+#   MySQL       memory sizing, and for each shop an empty database with its migration login (from this
+#               machine only, rights on that database only): dbshopping_bite_and_delight with bnd_admin,
+#               dbshopping_royalpersiancarpets with rpc_admin
 #   SSH         your login may open tunnels to 127.0.0.1:5432 and 127.0.0.1:3306, nowhere else
 #
-# It asks for four passwords: starvex_admin, pavex_admin, sprout_admin and bnd_admin (only the first
-# time; on later runs the existing ones are kept). Running it twice is safe.
+# It asks for a password for each migration login (starvex_admin, pavex_admin, sprout_admin, bnd_admin,
+# rpc_admin) the first time only; on later runs the existing ones are kept. Running it twice is safe, and
+# on a live server too: PostgreSQL, MySQL and SSH restart only when their settings file changed.
 #
 # Run:  sudo bash /opt/starvex-kit/steps/04-databases.sh
 source "$(dirname "$0")/../lib/common.sh"
@@ -19,15 +21,19 @@ require_ubuntu_2604
 
 readonly PG_DIR=/etc/postgresql/18/main
 readonly PSQL=/usr/lib/postgresql/18/bin/psql
-readonly MY_DB=dbshopping_bite_and_delight
-readonly MY_ADMIN=bnd_admin
+# Each Makeline shop's own MySQL database and its migration login (one codebase, a database per shop).
+# Royal Persian Carpets joined on 28 Nov 2026.
+readonly MY_SHOPS=(
+  "dbshopping_bite_and_delight bnd_admin"
+  "dbshopping_royalpersiancarpets rpc_admin"
+)
 # database | migration login (password) | app login (no password) | app connection limit
 readonly PG_DATABASES=(
   "dbStarvexIAM starvex_admin starvex_app 40"
   "dbPavex pavex_admin pavex_app 25"
   "dbSprout sprout_admin sprout_app 40"
 )
-readonly APP_USERS=(iam pavex sprout shop-bnd)
+readonly APP_USERS=(iam pavex sprout shop-bnd shop-rpc)
 
 [[ -d $PG_DIR ]] || die "PostgreSQL 18 is not installed. Run step 2 first."
 systemctl is-active --quiet mysql || die "MySQL is not running. Run step 3 first."
@@ -76,9 +82,17 @@ for u in "${APP_USERS[@]}"; do
   fi
 done
 
+# differs <kit file> <installed file>: true when installing would change something. A database restarts only
+# then, so running this step again on a live server (to add a shop) does not interrupt the apps.
+differs() { ! cmp -s "$KIT_DIR/$1" "$2"; }
+
 say "Step 4 · 2 of 7 · PostgreSQL settings for this server"
 grep -qE "^[[:space:]]*include_dir[[:space:]]*=[[:space:]]*'conf\.d'" "$PG_DIR/postgresql.conf" \
   || die "postgresql.conf does not read the conf.d folder. Send me this screen."
+pg_changed=0
+differs files/postgresql/starvex.conf "$PG_DIR/conf.d/starvex.conf" && pg_changed=1
+differs files/postgresql/pg_hba.conf "$PG_DIR/pg_hba.conf" && pg_changed=1
+differs files/postgresql/pg_ident.conf "$PG_DIR/pg_ident.conf" && pg_changed=1
 install_file files/postgresql/starvex.conf "$PG_DIR/conf.d/starvex.conf" 0640
 chown postgres:postgres "$PG_DIR/conf.d/starvex.conf"
 ok "Memory, logging and time settings in place."
@@ -89,12 +103,18 @@ install_file files/postgresql/pg_ident.conf "$PG_DIR/pg_ident.conf" 0640
 chown postgres:postgres "$PG_DIR/pg_hba.conf" "$PG_DIR/pg_ident.conf"
 # Every settings file readable by postgres only (Lynis DBS-1828). The folders stay as they are.
 find "$PG_DIR" -type f -exec chown postgres:postgres {} + -exec chmod 0640 {} +
-systemctl restart "postgresql@18-main"
-for i in {1..20}; do pg -c 'SELECT 1' >/dev/null 2>&1 && break; sleep 1; done
-pg -c 'SELECT 1' >/dev/null || die "PostgreSQL did not come back after the restart. Send me: sudo tail -n 30 /var/log/postgresql/postgresql-18-main.log"
+if (( pg_changed )); then
+  systemctl restart "postgresql@18-main"
+  for i in {1..20}; do pg -c 'SELECT 1' >/dev/null 2>&1 && break; sleep 1; done
+fi
+pg -c 'SELECT 1' >/dev/null || die "PostgreSQL does not answer. Send me: sudo tail -n 30 /var/log/postgresql/postgresql-18-main.log"
 [[ "$(pg -c "SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL")" == 0 ]] || die "a login rule has an error. Send me this screen."
 [[ "$(pg -c "SELECT count(*) FROM pg_file_settings WHERE error IS NOT NULL")" == 0 ]] || die "a setting has an error. Send me this screen."
-ok "Login rules active; PostgreSQL restarted with the new settings (shared_buffers $(pg -c 'SHOW shared_buffers'))."
+if (( pg_changed )); then
+  ok "Login rules active; PostgreSQL restarted with the new settings (shared_buffers $(pg -c 'SHOW shared_buffers'))."
+else
+  ok "Settings and login rules unchanged: PostgreSQL keeps running (shared_buffers $(pg -c 'SHOW shared_buffers'))."
+fi
 
 say "Step 4 · 4 of 7 · PostgreSQL logins and the three empty databases"
 # Databases renamed after they were first made. A rename keeps the database itself, its owner, its
@@ -137,32 +157,43 @@ SQL
 done
 
 say "Step 4 · 5 of 7 · MySQL memory sizing"
+my_changed=0
+differs files/mysql/zz-starvex-sizing.cnf /etc/mysql/mysql.conf.d/zz-starvex-sizing.cnf && my_changed=1
 install_file files/mysql/zz-starvex-sizing.cnf /etc/mysql/mysql.conf.d/zz-starvex-sizing.cnf 0644
-systemctl restart mysql
-for i in {1..20}; do my 'SELECT 1' >/dev/null 2>&1 && break; sleep 1; done
-ok "MySQL restarted with a $(( $(my 'SELECT @@innodb_buffer_pool_size') / 1073741824 )) GB buffer pool."
-
-say "Step 4 · 6 of 7 · MySQL: the empty database $MY_DB and its migration login $MY_ADMIN"
-my "CREATE DATABASE IF NOT EXISTS \`$MY_DB\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"
-if [[ "$(my "SELECT COUNT(*) FROM mysql.user WHERE user = '$MY_ADMIN' AND host = '127.0.0.1'")" == 0 ]]; then
-  echo
-  echo "    $MY_ADMIN is the migration login for $MY_DB. You will use it from your PC, through the SSH tunnel."
-  ask_password "$MY_ADMIN"
-  escaped=${NEW_PASSWORD//\\/\\\\}
-  escaped=${escaped//\'/\\\'}
-  unset NEW_PASSWORD
-  # Sent on standard input, never on a command line. MySQL writes only a hash of it to its logs.
-  printf "CREATE USER '%s'@'127.0.0.1' IDENTIFIED WITH caching_sha2_password BY '%s';\n" "$MY_ADMIN" "$escaped" \
-    | mysql --protocol=socket -uroot
-  unset escaped
-  ok "$MY_ADMIN created."
+if (( my_changed )); then
+  systemctl restart mysql
+  for i in {1..20}; do my 'SELECT 1' >/dev/null 2>&1 && break; sleep 1; done
+  ok "MySQL restarted with a $(( $(my 'SELECT @@innodb_buffer_pool_size') / 1073741824 )) GB buffer pool."
 else
-  ok "$MY_ADMIN already exists; its password is kept."
+  ok "Sizing unchanged: MySQL keeps running ($(( $(my 'SELECT @@innodb_buffer_pool_size') / 1073741824 )) GB buffer pool)."
 fi
-my "GRANT ALL PRIVILEGES ON \`$MY_DB\`.* TO '$MY_ADMIN'@'127.0.0.1' WITH GRANT OPTION"
-ok "$MY_ADMIN may use $MY_DB only, and only from this machine."
+
+say "Step 4 · 6 of 7 · MySQL: each shop's empty database and its migration login"
+for entry in "${MY_SHOPS[@]}"; do
+  read -r MY_DB MY_ADMIN <<<"$entry"
+  my "CREATE DATABASE IF NOT EXISTS \`$MY_DB\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"
+  if [[ "$(my "SELECT COUNT(*) FROM mysql.user WHERE user = '$MY_ADMIN' AND host = '127.0.0.1'")" == 0 ]]; then
+    echo
+    echo "    $MY_ADMIN is the migration login for $MY_DB. You will use it from your PC, through the SSH tunnel."
+    ask_password "$MY_ADMIN"
+    escaped=${NEW_PASSWORD//\\/\\\\}
+    escaped=${escaped//\'/\\\'}
+    unset NEW_PASSWORD
+    # Sent on standard input, never on a command line. MySQL writes only a hash of it to its logs.
+    printf "CREATE USER '%s'@'127.0.0.1' IDENTIFIED WITH caching_sha2_password BY '%s';\n" "$MY_ADMIN" "$escaped" \
+      | mysql --protocol=socket -uroot
+    unset escaped
+    ok "$MY_ADMIN created."
+  else
+    ok "$MY_ADMIN already exists; its password is kept."
+  fi
+  my "GRANT ALL PRIVILEGES ON \`$MY_DB\`.* TO '$MY_ADMIN'@'127.0.0.1' WITH GRANT OPTION"
+  ok "$MY_ADMIN may use $MY_DB only, and only from this machine."
+done
 
 say "Step 4 · 7 of 7 · Your database tunnel (SSH)"
+ssh_changed=0
+differs files/ssh/02-starvex-tunnels.conf /etc/ssh/sshd_config.d/02-starvex-tunnels.conf && ssh_changed=1
 install_file files/ssh/02-starvex-tunnels.conf /etc/ssh/sshd_config.d/02-starvex-tunnels.conf 0644
 if ! sshd_error="$(sshd -t 2>&1)"; then
   rm -f /etc/ssh/sshd_config.d/02-starvex-tunnels.conf
@@ -174,12 +205,12 @@ grep -qx 'allowtcpforwarding local' <<<"$for_you" \
   && grep -qx 'permitopen 127.0.0.1:5432 127.0.0.1:3306' <<<"$for_you" \
   && grep -qx 'allowtcpforwarding no' <<<"$for_others" \
   || { rm -f /etc/ssh/sshd_config.d/02-starvex-tunnels.conf; die "the tunnel setting did not come out as intended, so I removed it again. Send me this screen."; }
-systemctl try-restart ssh.service
+if (( ssh_changed )); then systemctl try-restart ssh.service; fi
 ok "You may tunnel to 127.0.0.1:5432 and 127.0.0.1:3306; nobody may tunnel anywhere else."
 
 cat <<EOF
 
-${C_OK}Step 4 finished.${C_OFF} Keep the four passwords somewhere safe: you need them for deployments.
+${C_OK}Step 4 finished.${C_OFF} Keep the migration passwords somewhere safe: you need them for deployments.
 Restart once, so the checks also prove everything comes back by itself:
 
   1. Here:                         sudo reboot

@@ -96,17 +96,21 @@ expect "Sort order of the app databases" \
 section "Step 4 · MySQL"
 expect "Buffer pool" "$(myq 'SELECT @@innodb_buffer_pool_size')" "2147483648"
 expect "Max connections" "$(myq 'SELECT @@max_connections')" "100"
-expect "Database dbshopping_bite_and_delight" \
-       "$(myq "SELECT CONCAT(DEFAULT_CHARACTER_SET_NAME, ' / ', DEFAULT_COLLATION_NAME) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'dbshopping_bite_and_delight'")" \
-       "utf8mb4 / utf8mb4_0900_ai_ci"
-expect "bnd_admin exists for" "$(myq "SELECT GROUP_CONCAT(host) FROM mysql.user WHERE user = 'bnd_admin'")" "127.0.0.1"
-expect "bnd_admin signs in with" \
-       "$(myq "SELECT CONCAT(plugin, IF(authentication_string <> '', ' and a password', ' and NO password')) FROM mysql.user WHERE user = 'bnd_admin'")" \
-       "caching_sha2_password and a password"
-expect "bnd_admin's rights" "$(myq "SHOW GRANTS FOR 'bnd_admin'@'127.0.0.1'" | paste -sd'|')" \
-       "GRANT USAGE ON *.* TO \`bnd_admin\`@\`127.0.0.1\`|GRANT ALL PRIVILEGES ON \`dbshopping_bite_and_delight\`.* TO \`bnd_admin\`@\`127.0.0.1\` WITH GRANT OPTION"
-wrong=$(mysql --protocol=tcp -h 127.0.0.1 -u bnd_admin -p'surely-not-the-password-0' -e 'SELECT 1' 2>&1)
-if grep -q 'Access denied' <<<"$wrong"; then pass "bnd_admin with a wrong password: refused"; else fail "bnd_admin with a wrong password: $wrong"; fi
+# Each shop: its database and its migration login (the same list as steps/04-databases.sh).
+for shop4 in "dbshopping_bite_and_delight bnd_admin" "dbshopping_royalpersiancarpets rpc_admin"; do
+  read -r db4 admin4 <<<"$shop4"
+  expect "Database $db4" \
+         "$(myq "SELECT CONCAT(DEFAULT_CHARACTER_SET_NAME, ' / ', DEFAULT_COLLATION_NAME) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '$db4'")" \
+         "utf8mb4 / utf8mb4_0900_ai_ci"
+  expect "$admin4 exists for" "$(myq "SELECT GROUP_CONCAT(host) FROM mysql.user WHERE user = '$admin4'")" "127.0.0.1"
+  expect "$admin4 signs in with" \
+         "$(myq "SELECT CONCAT(plugin, IF(authentication_string <> '', ' and a password', ' and NO password')) FROM mysql.user WHERE user = '$admin4'")" \
+         "caching_sha2_password and a password"
+  expect "$admin4's rights" "$(myq "SHOW GRANTS FOR '$admin4'@'127.0.0.1'" | paste -sd'|')" \
+         "GRANT USAGE ON *.* TO \`$admin4\`@\`127.0.0.1\`|GRANT ALL PRIVILEGES ON \`$db4\`.* TO \`$admin4\`@\`127.0.0.1\` WITH GRANT OPTION"
+  wrong=$(mysql --protocol=tcp -h 127.0.0.1 -u "$admin4" -p'surely-not-the-password-0' -e 'SELECT 1' 2>&1)
+  if grep -q 'Access denied' <<<"$wrong"; then pass "$admin4 with a wrong password: refused"; else fail "$admin4 with a wrong password: $wrong"; fi
+done
 if cmp -s "$KIT/files/mysql/zz-starvex-sizing.cnf" /etc/mysql/mysql.conf.d/zz-starvex-sizing.cnf; then
   pass "/etc/mysql/mysql.conf.d/zz-starvex-sizing.cnf matches the kit"
 else

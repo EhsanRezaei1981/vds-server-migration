@@ -1,3 +1,3 @@
 # STARVEX step 7: the deploy login may restart the app services, and nothing else.
 # Only the release tool (/usr/local/sbin/starvex-release) ever runs as deploy; it calls exactly these.
-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart iam.service, /usr/bin/systemctl restart pavex.service, /usr/bin/systemctl restart sprout.service, /usr/bin/systemctl restart shop-bnd.service, /usr/bin/systemctl restart site-starvex.service, /usr/bin/systemctl restart site-cse.service
+deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart iam.service, /usr/bin/systemctl restart pavex.service, /usr/bin/systemctl restart sprout.service, /usr/bin/systemctl restart shop-bnd.service, /usr/bin/systemctl restart shop-rpc.service, /usr/bin/systemctl restart site-starvex.service, /usr/bin/systemctl restart site-cse.service

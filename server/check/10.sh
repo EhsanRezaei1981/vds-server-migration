@@ -27,20 +27,24 @@ for app in "${live10[@]}"; do
   headcode10=$(curl -q -s -I -o /dev/null -w '%{http_code}' --max-time 15 --resolve "$main10:443:127.0.0.1" "https://$main10$health10" 2>/dev/null)
   if [[ $headcode10 =~ ^2 ]]; then pass "HEAD https://$main10$health10 answers: HTTP $headcode10 (what UptimeRobot sends)"; else fail "HEAD https://$main10$health10 answers: HTTP ${headcode10:-nothing} (UptimeRobot will say down)"; fi
   case $app in
-    shop-bnd)
-      expect "shop-bnd: photos folder (permissions, owner)" "$(stat -c '%a %U' /srv/shop-bnd/shared/uploads 2>/dev/null)" "750 shop-bnd"
-      expect "shop-bnd: photos or files another login could read, or that belong to someone else" \
-        "$(find /srv/shop-bnd/shared/uploads /srv/shop-bnd/shared/privacy \( -perm /o+rwx -o ! -user shop-bnd \) 2>/dev/null | wc -l)" "0"
+    shop-bnd|shop-rpc)
+      # Makeline shops: one codebase, each with its own database, accounts, photos, keys and privacy job.
+      case $app in shop-bnd) code10=bnd db10=dbshopping_bite_and_delight ;; shop-rpc) code10=rpc db10=dbshopping_royalpersiancarpets ;; esac
+      expect "$app: photos folder (permissions, owner)" "$(stat -c '%a %U' /srv/$app/shared/uploads 2>/dev/null)" "750 $app"
+      expect "$app: photos or files another login could read, or that belong to someone else" \
+        "$(find /srv/$app/shared/uploads /srv/$app/shared/privacy \( -perm /o+rwx -o ! -user $app \) 2>/dev/null | wc -l)" "0"
       for k10 in APP_SECRET DATA_ENCRYPTION_KEY; do
-        if grep -qE "^$k10='[A-Za-z0-9+/]{43}='$" /etc/starvex/shop-bnd.env 2>/dev/null; then pass "shop-bnd: $k10 is in the root-only secrets file"; else fail "shop-bnd: no $k10 in /etc/starvex/shop-bnd.env"; fi
+        if grep -qE "^$k10='[A-Za-z0-9+/]{43}='$" /etc/starvex/$app.env 2>/dev/null; then pass "$app: $k10 is in the root-only secrets file"; else fail "$app: no $k10 in /etc/starvex/$app.env"; fi
       done
-      if grep -q '^DB_PRIVACY_' /etc/starvex/shop-bnd.env 2>/dev/null; then fail "shop-bnd: the website's secrets hold the privacy job's account (it must be in shop-bnd-privacy.env only)"; else pass "shop-bnd: the website never sees the privacy job's account"; fi
-      expect "shop-bnd: the privacy job's secrets file (permissions, owner)" "$(stat -c '%a %U' /etc/starvex/shop-bnd-privacy.env 2>/dev/null)" "600 root"
-      expect "shop-bnd: nightly privacy job" "$(systemctl is-enabled shop-bnd-privacy.timer 2>/dev/null) $(systemctl is-active shop-bnd-privacy.timer 2>/dev/null)" "enabled active"
-      expect "shop-bnd listens only on this machine" "$(ss -H -tln 'sport = :5201' | awk '{print $4}' | sort -u | paste -sd' ')" "127.0.0.1:5201"
-      expect "shop-bnd: rights its two database accounts hold beyond their tables (server-wide or database-wide)" \
-        "$(mysql --protocol=socket -uroot -N -B -e "SELECT (SELECT COUNT(*) FROM mysql.user WHERE user IN ('bnd_app','bnd_privacy') AND 'Y' IN (Select_priv, Insert_priv, Update_priv, Delete_priv, Create_priv, Drop_priv, Super_priv, File_priv, Grant_priv, Create_user_priv, Process_priv))
-                                                     + (SELECT COUNT(*) FROM mysql.db WHERE user IN ('bnd_app','bnd_privacy'))" 2>&1)" "0"
+      if grep -q '^DB_PRIVACY_' /etc/starvex/$app.env 2>/dev/null; then fail "$app: the website's secrets hold the privacy job's account (it must be in $app-privacy.env only)"; else pass "$app: the website never sees the privacy job's account"; fi
+      expect "$app: the privacy job's secrets file (permissions, owner)" "$(stat -c '%a %U' /etc/starvex/$app-privacy.env 2>/dev/null)" "600 root"
+      expect "$app: nightly privacy job" "$(systemctl is-enabled $app-privacy.timer 2>/dev/null) $(systemctl is-active $app-privacy.timer 2>/dev/null)" "enabled active"
+      expect "$app listens only on this machine" "$(ss -H -tln "sport = :$port10" | awk '{print $4}' | sort -u | paste -sd' ')" "127.0.0.1:$port10"
+      expect "$app: rights its two database accounts hold beyond their tables (server-wide or database-wide)" \
+        "$(mysql --protocol=socket -uroot -N -B -e "SELECT (SELECT COUNT(*) FROM mysql.user WHERE user IN ('${code10}_app','${code10}_privacy') AND 'Y' IN (Select_priv, Insert_priv, Update_priv, Delete_priv, Create_priv, Drop_priv, Super_priv, File_priv, Grant_priv, Create_user_priv, Process_priv))
+                                                     + (SELECT COUNT(*) FROM mysql.db WHERE user IN ('${code10}_app','${code10}_privacy'))" 2>&1)" "0"
+      expect "$app: table rights its accounts hold in another shop's database" \
+        "$(mysql --protocol=socket -uroot -N -B -e "SELECT COUNT(*) FROM mysql.tables_priv WHERE user IN ('${code10}_app','${code10}_privacy') AND db <> '$db10'" 2>&1)" "0"
       ;;
     sprout)
       pgport10=$(pg_lsclusters -h 2>/dev/null | awk '$1 == "18" && $2 == "main" {print $3}')

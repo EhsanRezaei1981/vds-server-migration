@@ -1,0 +1,35 @@
+# STARVEX step 10g: Royal Persian Carpets' privacy job (POPIA): npm run privacy -- <command>, as the shop's Linux user.
+#   shop-rpc-privacy@nightly.service   every night (shop-rpc-privacy.timer): deletes what is due
+#   shop-rpc-privacy@reapply.service   once after a restore: deletes again every customer deleted since the copy
+#   shop-rpc-privacy@preview.service   what tonight's run would do (journalctl -u shop-rpc-privacy@preview)
+# It is the only process given the privacy account (DB_PRIVACY_USER), from its own secrets file; the website never
+# sees that password. It reads the website's settings too (the shop's keys, mail, folders).
+# Its sandbox is shop-rpc-privacy@.service.d/20-sandbox.conf, the same as every app's.
+[Unit]
+Description=Royal Persian Carpets privacy job (%i)
+After=network-online.target mysql.service
+Wants=network-online.target
+ConditionPathExists=/srv/shop-rpc/current/server/src/cli/privacy.ts
+
+[Service]
+Type=oneshot
+User=shop-rpc
+Group=shop-rpc
+WorkingDirectory=/srv/shop-rpc/current
+ExecStart=/usr/bin/node /srv/shop-rpc/current/server/src/cli/privacy.ts %i
+EnvironmentFile=/etc/starvex/shop-rpc.env
+EnvironmentFile=/etc/starvex/shop-rpc-privacy.env
+Environment=HOME=/srv/shop-rpc/shared/home
+Environment=NODE_ENV=production
+Environment=TRUST_PROXY=1
+Environment=DB_HOST=127.0.0.1
+Environment=DB_PORT=3306
+Environment=DB_NAME=dbshopping_royalpersiancarpets
+Environment=DB_SSL=false
+Environment=UPLOAD_DIR=/srv/shop-rpc/shared/uploads
+Environment=PRIVACY_DIR=/srv/shop-rpc/shared/privacy
+Environment=MAIL_DROP_DIR=/srv/shop-rpc/shared/var/emails
+ReadWritePaths=/srv/shop-rpc/shared
+MemoryMax=512M
+CPUWeight=50
+TimeoutStartSec=30min
