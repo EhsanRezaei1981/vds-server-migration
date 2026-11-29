@@ -66,6 +66,18 @@ for app in "${live10[@]}"; do
         "$(runuser -u pavex -- /usr/lib/postgresql/18/bin/psql -X -qAt -h /var/run/postgresql -p "${pgport10:-5432}" -U pavex_app -d dbPavex -c "SET app.current_tenant_id = '-1'" -c 'SELECT count(*) FROM pav.project' 2>&1)" "0"
       expect "pavex: file rows still pointing at Azure (/home/site/...)" \
         "$(runuser -u postgres -- /usr/lib/postgresql/18/bin/psql -X -qAt -p "${pgport10:-5432}" -d dbPavex -c "SELECT count(*) FROM pav.project_file WHERE storage_uri LIKE '/home/site/%'" 2>&1)" "0"
+      # Its IAM address (Starvex__BaseUrl, step 10i): "Take me in" sends people there, so it must be one of IAM's names
+      # here, and IAM must answer on it.
+      iamurl10=$(curl -q -s --max-time 10 "http://127.0.0.1:5102/api/v1/auth/config" 2>/dev/null \
+                 | python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("baseUrl", ""))' 2>/dev/null)
+      iamhost10=${iamurl10#https://}
+      read -r _ _ _ iamhealth10 _ <<<"$(app_line iam)"
+      if [[ $iamurl10 =~ ^https://([a-z0-9-]+\.)+[a-z]{2,}$ ]] && grep -qE "(^|[[:space:],])${iamhost10//./\\.}([[:space:],]|\$)" /etc/caddy/sites/iam.caddy 2>/dev/null; then
+        code10=$(curl -q -s -o /dev/null -w '%{http_code}' --max-time 15 --resolve "$iamhost10:443:127.0.0.1" "$iamurl10$iamhealth10" 2>/dev/null)
+        if [[ $code10 =~ ^2 ]]; then pass "pavex: signs people in at $iamurl10 (IAM answers there: HTTP $code10)"; else fail "pavex: signs people in at $iamurl10, where IAM answers HTTP ${code10:-nothing}"; fi
+      else
+        fail "pavex: its IAM address '${iamurl10:-none}' is not one of IAM's names on this server (/etc/caddy/sites/iam.caddy)"
+      fi
       ;;
     site-*)
       expect "$app: settings file outside the code (permissions, owner)" "$(stat -c '%a %U' "/srv/$app/shared/var/config.json" 2>/dev/null)" "600 $app"

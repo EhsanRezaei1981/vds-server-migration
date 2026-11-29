@@ -6,7 +6,8 @@
 #   3. lifts the app's rehearsal guard (it may reach the internet now: email, payments, IAM) and marks it live
 #   4. adds its Caddy site (files/caddy/sites/<app>.caddy); Caddy fetches the real certificates
 #   5. checks https:// for every name, from this server through the internet's view of the names
-# Running it twice is safe.
+# Running it twice is safe. Run again for an app that is already live, it puts a new name of its site live (IAM's
+# iam.pavex.cloud, 29 Nov 2026): the same checks for every name, then a short note instead of the first-time list.
 #
 # Run:  sudo bash /opt/starvex-kit/steps/10b-go-live.sh site-starvex
 source "$(dirname "$0")/../lib/common.sh"
@@ -22,6 +23,9 @@ readonly SITE_FILE="files/caddy/sites/$APP.caddy"
 mapfile -t NAMES < <(grep -E '^[[:space:]]*([a-z0-9-]+\.)+[a-z]{2,}([[:space:]]*,[[:space:]]*([a-z0-9-]+\.)+[a-z]{2,})*[[:space:]]*\{' "$KIT_DIR/$SITE_FILE" \
                       | sed 's/{.*//' | tr ',' '\n' | tr -d ' \t' | sed '/^$/d')
 readonly MAIN=${NAMES[0]}
+WAS_LIVE=0
+if [[ -f /var/lib/starvex/live/$APP ]]; then WAS_LIVE=1; fi   # run again for an app already live, e.g. for a new name
+readonly WAS_LIVE
 
 say "Step 10b · 1 of 5 · $APP runs its real release"
 [[ ! -f /srv/$APP/current/CANARY ]] || die "$APP still runs the test app. Deploy the real one first (its deploy_vds.ps1)."
@@ -90,6 +94,15 @@ done
 r="$(curl -q -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 "${resolve[@]}" "http://$MAIN/" || true)"
 ok "http://$MAIN/: $r"
 
+if (( WAS_LIVE )); then
+  cat <<EOF
+
+${C_OK}$APP was already live; its site now has these names: ${NAMES[*]}.${C_OFF}
+Then:  sudo starvex-check 10
+
+EOF
+  exit 0
+fi
 cat <<EOF
 
 ${C_OK}$APP is live on the new server.${C_OFF} https://$MAIN/

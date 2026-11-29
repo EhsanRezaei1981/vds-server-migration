@@ -18,20 +18,27 @@
 #   6. deletes the folder: it holds the shop's keys
 # It refuses a shop that is live, or whose database already has tables.
 #
+# Later, to change an installed shop's settings (its email, for example): run new-shop.ps1 again with the new values,
+# then this step with --update-settings. It replaces the settings file only: the database passwords stay, the keys
+# must be the same ones (they sign the shop's sign-ins and encrypt its customers' details), and the shop restarts.
+#
 # Run:  sudo bash /opt/starvex-kit/steps/10g-shop-new.sh shop-rpc ~/shop-rpc-new
+#       sudo bash /opt/starvex-kit/steps/10g-shop-new.sh shop-rpc ~/shop-rpc-new --update-settings
 source "$(dirname "$0")/../lib/common.sh"
 require_root
 require_ubuntu_2604
 
 readonly APP=${1:-}
 readonly DIR=${2:-}
-# app | database (step 4 made it) | account prefix | name (for messages)
+readonly MODE=${3:-}
+[[ -z $MODE || $MODE == --update-settings ]] || die "unknown option $MODE (the only one is --update-settings)."
+# app | database (step 4 made it) | account prefix | name, and its possessive (for messages)
 case "$APP" in
-  shop-rpc) DB=dbshopping_royalpersiancarpets; CODE=rpc; NAME="Royal Persian Carpets" ;;
+  shop-rpc) DB=dbshopping_royalpersiancarpets; CODE=rpc; NAME="Royal Persian Carpets"; NAME_S="Royal Persian Carpets'" ;;
   shop-bnd) die "Bite & Delight came from Azure with its data (step 10f); this step is for a new shop." ;;
   *) die "say which new shop: $0 shop-rpc ~/shop-rpc-new" ;;
 esac
-readonly DB CODE NAME APP_USER=${CODE}_app PRIVACY_USER=${CODE}_privacy ADMIN_USER=${CODE}_admin
+readonly DB CODE NAME NAME_S APP_USER=${CODE}_app PRIVACY_USER=${CODE}_privacy SHOP_ADMIN=${CODE}_admin
 readonly ENV_FILE=/etc/starvex/$APP.env PRIVACY_ENV=/etc/starvex/$APP-privacy.env
 readonly SHARED=/srv/$APP/shared
 
@@ -45,27 +52,38 @@ id "$APP" >/dev/null 2>&1 && [[ -d $SHARED ]] || die "$APP has no place on this 
 systemctl is-active --quiet mysql || die "MySQL is not running. Step 3 comes first."
 my() { mysql --protocol=socket -uroot -N -B "$@"; }
 [[ $(my -e "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '$DB'") == 1 ]] || die "the database $DB does not exist. Step 4 comes first (after the kit update)."
-[[ $(my -e "SELECT COUNT(*) FROM mysql.user WHERE user = '$ADMIN_USER' AND host = '127.0.0.1'") == 1 ]] || die "the login $ADMIN_USER does not exist. Step 4 comes first (after the kit update)."
-[[ ! -e /var/lib/starvex/live/$APP ]] || die "$APP is live on this server. This step is only for a new shop."
+[[ $(my -e "SELECT COUNT(*) FROM mysql.user WHERE user = '$SHOP_ADMIN' AND host = '127.0.0.1'") == 1 ]] || die "the login $SHOP_ADMIN does not exist. Step 4 comes first (after the kit update)."
 tables=$(my -e "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '$DB'")
-(( tables == 0 )) || die "$DB already holds $tables tables: the shop is installed. Deploy updates with deploy\\vds\\deploy.ps1."
+if [[ $MODE == --update-settings ]]; then
+  (( tables > 0 )) || die "$DB is empty: $APP is not installed yet. Run this step without --update-settings first."
+  grep -q "^DB_PASSWORD='" "$ENV_FILE" 2>/dev/null || die "$ENV_FILE has no database password: $APP was not installed by this step. Send me this screen."
+else
+  [[ ! -e /var/lib/starvex/live/$APP ]] || die "$APP is live on this server. To change its settings, add --update-settings."
+  (( tables == 0 )) || die "$DB already holds $tables tables: the shop is installed. To change its settings, add --update-settings; code updates come with deploy\\vds\\deploy.ps1."
+fi
 
 WORK="$(mktemp -d)"
 trap 'rm -rf -- "$WORK"' EXIT
 chmod 700 "$WORK"
 
 # ---------------------------------------------------------------------------------------------------------------
-say "Step 10g · 1 of 6 · The settings match what your PC sent"
+say "Step 10g · 1 of $([[ $MODE == --update-settings ]] && echo 3 || echo 6) · The settings match what your PC sent"
 grep -qE "^[0-9a-f]{64}  $APP\.env\$" "$DIR/SHA256SUMS" || die "SHA256SUMS does not list $APP.env. Send it again."
 (cd "$DIR" && sha256sum --strict --quiet -c SHA256SUMS) || die "$APP.env differs from what your PC sent (checksum above). Send it again."
 ok "$APP.env matches its checksum."
 
 # ---------------------------------------------------------------------------------------------------------------
-say "Step 10g · 2 of 6 · $NAME's settings (root only), with new database passwords"
-python3 -I - "$DIR/$APP.env" "$WORK/env" "$WORK/privacy.env" "$WORK/accounts.sql" "$APP_USER" "$PRIVACY_USER" <<'PY' \
+if [[ $MODE == --update-settings ]]; then
+  say "Step 10g · 2 of 3 · $NAME_S new settings (root only); its database passwords and keys stay"
+  current=$ENV_FILE
+else
+  say "Step 10g · 2 of 6 · $NAME_S settings (root only), with new database passwords"
+  current=""
+fi
+python3 -I - "$DIR/$APP.env" "$WORK/env" "$WORK/privacy.env" "$WORK/accounts.sql" "$APP_USER" "$PRIVACY_USER" "$current" <<'PY' \
   || die "$APP.env cannot be used (reason above). Nothing was changed."
 import base64, re, secrets, string, sys
-src, env_out, privacy_out, sql_out, app_user, privacy_user = sys.argv[1:7]
+src, env_out, privacy_out, sql_out, app_user, privacy_user, current = sys.argv[1:8]
 # Set by this server (the service file, or here), never by the PC's settings.
 drop = re.compile(r"^(DB_HOST|DB_PORT|DB_NAME|DB_USER|DB_PASSWORD|DB_SSL|DB_SSL_CA|DB_APP_HOST|DB_ADMIN_.*|DB_PRIVACY_.*|DB_ACCOUNTS_MANAGED|"
                   r"UPLOAD_DIR|PRIVACY_DIR|MAIL_DROP_DIR|ADMIN_DIST_DIR|SERVER_DIR|API_HOST|API_PORT|PORT|NODE_ENV|TRUST_PROXY|HOME)$")
@@ -110,6 +128,20 @@ if missing:
 alphabet = string.ascii_letters + string.digits
 app_pw = "".join(secrets.choice(alphabet) for _ in range(40))
 privacy_pw = "".join(secrets.choice(alphabet) for _ in range(40))
+if current:
+    # An installed shop: the same keys (customers' sign-ins and encrypted details depend on them), the same password.
+    now = {}
+    for line in open(current, encoding="utf-8"):
+        m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)='([^'\\\r\n]*)'", line.rstrip("\n"))
+        if m:
+            now[m.group(1)] = m.group(2)
+    for key in ("APP_SECRET", "DATA_ENCRYPTION_KEY"):
+        if s[key] != now.get(key):
+            sys.exit(f"{key} differs from the one the shop runs with. A shop's keys never change (its customers' sign-ins "
+                     "and encrypted details depend on them): send the settings from the PC that installed it")
+    if not now.get("DB_PASSWORD"):
+        sys.exit("the current settings hold no database password")
+    app_pw = now["DB_PASSWORD"]
 with open(env_out, "w", encoding="utf-8") as f:
     for name, value in kept:
         f.write(f"{name}='{value}'\n")
@@ -125,14 +157,37 @@ if dropped:
     print("    dropped: " + ", ".join(n for n, _ in dropped) + "  (this server sets its own)")
 PY
 {
-  printf '%s\n' "# STARVEX: $NAME's settings and secrets, one NAME='value' per line. Written by step 10g from your PC's" \
-                "# deploy\\vds\\new-shop.ps1 ($(date -u '+%Y-%m-%d %H:%M') UTC), with a new password for its database account." \
+  printf '%s\n' "# STARVEX: $NAME_S settings and secrets, one NAME='value' per line. Written by step 10g from your PC's" \
+                "# deploy\\vds\\new-shop.ps1 ($(date -u '+%Y-%m-%d %H:%M') UTC)$([[ -n $current ]] && echo ', its database password kept' || echo ', with a new password for its database account')." \
                 "# systemd reads it as root when the shop starts; the shop itself cannot. The VDS's own values (database," \
                 "# folders, port, proxy) are in /etc/systemd/system/$APP.service. After a change:  sudo systemctl restart $APP"
   cat "$WORK/env"
 } > "$WORK/env.final"
+if [[ $MODE == --update-settings ]]; then
+  install -o root -g root -m 0600 "$WORK/env.final" "$ENV_FILE"
+  ok "$ENV_FILE replaced (600 root); the same keys and database password."
+  say "Step 10g · 3 of 3 · Restarting $APP with them, and deleting $DIR"
+  if systemctl is-active --quiet "$APP.service"; then
+    systemctl restart "$APP.service"
+    read -r _ port _ health _ <<<"$(source "$KIT_DIR/lib/apps.sh"; app_line "$APP")"
+    for i in {1..30}; do
+      code=$(curl -q -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$port$health" || true)
+      [[ $code =~ ^2 ]] && break
+      sleep 2
+    done
+    [[ $code =~ ^2 ]] || die "$APP did not come back with the new settings (HTTP $code). Send me: sudo journalctl -u $APP -n 40"
+    ok "$APP answers again with the new settings (HTTP $code on $health)."
+  else
+    ok "$APP is not running yet; it starts with these settings."
+  fi
+  for f in "$APP.env" SHA256SUMS; do shred -u -- "$DIR/$f" 2>/dev/null || rm -f -- "$DIR/$f"; done
+  rmdir -- "$DIR" 2>/dev/null && ok "$DIR deleted." || warn "$DIR holds other files too; the two from your PC are deleted, the folder is left."
+  echo
+  echo "${C_OK}$NAME_S settings are updated.${C_OFF}"
+  exit 0
+fi
 {
-  printf '%s\n' "# STARVEX: $NAME's privacy job's own database account (step 10g). Only $APP-privacy@.service" \
+  printf '%s\n' "# STARVEX: $NAME_S privacy job's own database account (step 10g). Only $APP-privacy@.service" \
                 "# reads this file; the website never sees it."
   cat "$WORK/privacy.env"
 } > "$WORK/privacy.final"
@@ -171,12 +226,12 @@ rmdir -- "$DIR" 2>/dev/null && ok "$DIR deleted." || warn "$DIR holds other file
 
 cat <<EOF
 
-${C_OK}Step 10g finished.${C_OFF} $NAME's settings, accounts, folders and privacy job are in place; its database is empty.
+${C_OK}Step 10g finished.${C_OFF} $NAME_S settings, accounts, folders and privacy job are in place; its database is empty.
 Next, on your PC (Bite & Delight project folder):
   1. In a second PowerShell window, open the tunnel and leave it open:   ssh -N -L 13306:127.0.0.1:3306 vds
   2. .\\deploy\\vds\\deploy.ps1 -Shop RoyalPersianCarpets
        (builds; the first time it also builds the tables and says what the shop sells; gives the accounts their
-        rights; sends the shop. It asks for $ADMIN_USER's password from step 4.)
+        rights; sends the shop. It asks for $SHOP_ADMIN's password from step 4.)
 Then its DNS, and:  sudo bash /opt/starvex-kit/steps/10b-go-live.sh $APP
 
 EOF
